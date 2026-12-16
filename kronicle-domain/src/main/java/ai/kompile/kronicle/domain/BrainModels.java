@@ -96,6 +96,7 @@ public final class BrainModels {
             String supersededByTitle,
             double score,
             String reason,
+            String bridgePath,
             String markdownPath
     ) {}
 
@@ -118,6 +119,7 @@ public final class BrainModels {
             String summary,
             int supersededCount,
             String trustNotice,
+            List<String> graphPaths,
             List<Citation> citations,
             List<String> relatedTopics
     ) {}

@@ -8,6 +8,9 @@
       "chunkerName": "markdown-aware",
       "chunkSize": 900,
       "chunkOverlap": 120,
+      "preserveHeadings": true,
+      "preserveTableHeaders": true,
+      "newlineAlignedOverlap": true,
       "steps": ["LOADING", "MARKDOWN_EXTRACTION", "CHUNKING", "LEXICAL_INDEX", "GRAPH_EXTRACTION", "VECTOR_INDEXING"]
     },
     {
@@ -16,6 +19,9 @@
       "chunkerName": "markdown-aware",
       "chunkSize": 1000,
       "chunkOverlap": 150,
+      "preserveHeadings": true,
+      "preserveTableHeaders": true,
+      "newlineAlignedOverlap": true,
       "steps": ["LOADING", "MARKDOWN_EXTRACTION", "CHUNKING", "LEXICAL_INDEX", "GRAPH_EXTRACTION", "VECTOR_INDEXING"]
     },
     {
@@ -24,6 +30,9 @@
       "chunkerName": "markdown-aware",
       "chunkSize": 1000,
       "chunkOverlap": 150,
+      "preserveHeadings": true,
+      "preserveTableHeaders": true,
+      "newlineAlignedOverlap": true,
       "steps": ["LOADING", "MARKDOWN_EXTRACTION", "CHUNKING", "LEXICAL_INDEX", "GRAPH_EXTRACTION", "VECTOR_INDEXING", "ENTITY_RESOLUTION", "ENRICHMENT"]
     }
   ]

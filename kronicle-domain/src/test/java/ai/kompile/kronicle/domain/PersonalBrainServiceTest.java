@@ -137,4 +137,41 @@ class PersonalBrainServiceTest {
         BrainAnswer stemmed = reloaded.askPersonalBrain("calibrating grinders", 5);
         assertEquals("GROUNDED", stemmed.status());
     }
+
+    @Test
+    void twoHopSemanticBridgeFindsZeroLexicalOverlapNoteAndExcludesContainerHubs(@TempDir Path tmp) throws Exception {
+        PersonalBrainService brain = new PersonalBrainService(tmp);
+
+        BrainEntry a = brain.captureNote(
+                "Kyoto Bakery Recommendation",
+                "@Kenji recommended visiting [[Kamo River Roasters]] during our autumn trip.",
+                "note", "filed", List.of("daily", "voice-memo"), "manual");
+        BrainEntry b = brain.captureNote(
+                "Kamo River Roasters",
+                "Neighborhood cafe near Demachiyanagi station tracked under #project/espresso-guide.",
+                "note", "filed", List.of("daily"), "manual");
+        BrainEntry c = brain.captureNote(
+                "Demachiyanagi Brewing Notes",
+                "Uses 93C water temperature and medium-light beans for #project/espresso-guide.",
+                "note", "filed", List.of("daily"), "manual");
+        // Completely unrelated entry sharing only container hub tags ("daily", "voice-memo")
+        BrainEntry unrelated = brain.captureNote(
+                "Car Tire Pressure Log",
+                "Filled winter tires to 34 PSI before December highway drive.",
+                "voice", "filed", List.of("daily", "voice-memo"), "manual");
+        // Explicit link from A -> B so 2-hop chain traverses A --mentions--> B --via #project/espresso-guide--> C
+        brain.linkEntries(a.id(), b.id(), "mentions", "Wikilink to roaster");
+
+        BrainAnswer answer = brain.askPersonalBrain("Kyoto bakery", 5);
+        assertEquals("GROUNDED", answer.status());
+        assertTrue(answer.citations().stream().anyMatch(cit -> cit.entryId().equals(b.id())),
+                "1-hop bridged note B should be retrieved");
+        assertTrue(answer.citations().stream().anyMatch(cit -> cit.entryId().equals(c.id())),
+                "2-hop zero-lexical-overlap note C should be retrieved via #project/espresso-guide");
+        assertTrue(answer.citations().stream().noneMatch(cit -> cit.entryId().equals(unrelated.id())),
+                "Container hub tags (daily, voice-memo) must NOT flood unrelated entries into 2-hop recall");
+        assertFalse(answer.graphPaths().isEmpty(), "Relation-first graphPaths should be emitted for bridged hits");
+        assertTrue(answer.graphPaths().stream().anyMatch(p -> p.contains("Kamo River Roasters") && p.contains("Demachiyanagi Brewing Notes")),
+                "graphPaths should include the 2-hop relation-first trail");
+    }
 }

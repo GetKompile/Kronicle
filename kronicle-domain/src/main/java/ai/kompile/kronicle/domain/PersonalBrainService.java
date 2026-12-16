@@ -35,6 +35,10 @@ public final class PersonalBrainService {
     private static final Pattern TODO_LINE = Pattern.compile("^\\s*-\\s*\\[\\s*\\]\\s+(.+)$");
     private static final Pattern QUESTION_LINE = Pattern.compile("(?i)^\\s*(?:open question|question|q):\\s*(.+)$");
     private static final Pattern FOLLOWUP_LINE = Pattern.compile("(?i)^\\s*(?:follow[- ]?up|todo|remember to):\\s*(.+)$");
+    private static final Set<String> EXCLUDED_CONTAINER_HUBS = Set.of(
+            "daily", "note", "voice-memo", "clip", "visual-note", "inbox", "filed",
+            "document", "chunk", "folder", "topic", "knowledge_base", "meeting", "journal"
+    );
     private static final Set<String> STOP_WORDS = Set.of(
             "the", "and", "for", "with", "that", "this", "from", "have", "what", "when", "where",
             "about", "into", "your", "their", "there", "been", "were", "will", "would", "could",
@@ -403,9 +407,10 @@ public final class PersonalBrainService {
         // 1. Fast SQLite FTS5 BM25 candidate scoring (scales to large archives)
         Map<String, Double> ftsScores = searchIndex.search(queryTokens, Math.max(cap * 4, 40));
 
-        // 2. Score candidates combining FTS5 BM25 (or fallback lexical overlap), tags, graph links, and trust
+        // 2. Score direct candidates combining FTS5 BM25 (or fallback lexical overlap), tags, graph links, and trust
         Map<String, Double> scoreById = new LinkedHashMap<>();
         Map<String, List<String>> reasonsById = new LinkedHashMap<>();
+        Map<String, String> bridgePathById = new LinkedHashMap<>();
 
         for (BrainEntry candidate : state.entries) {
             if (anchor.isPresent() && candidate.id().equals(anchor.get().id())) {
@@ -430,6 +435,7 @@ public final class PersonalBrainService {
             if (anchor.isPresent()) {
                 Set<String> sharedTags = new LinkedHashSet<>(anchor.get().tags());
                 sharedTags.retainAll(candidate.tags());
+                sharedTags.removeAll(EXCLUDED_CONTAINER_HUBS);
                 if (!sharedTags.isEmpty()) {
                     score += 0.35 * sharedTags.size();
                     reasons.add("shared tags: " + String.join(", ", sharedTags));
@@ -447,6 +453,10 @@ public final class PersonalBrainService {
             }
         }
 
+        // 2b. Hub-isolated 2-hop semantic bridge expansion (benchmark Fix #1:
+        // exclude container super-hubs and emit relation-first graph paths for zero-lexical-overlap bridge hops)
+        expandSemanticBridgeHops(anchor.map(BrainEntry::id).orElse(null), scoreById, reasonsById, bridgePathById);
+
         // 3. Correction-aware recall: follow `supersedes` edges to promote newer replacements and demote outdated entries
         Map<String, BrainEntry> latestReplacement = new LinkedHashMap<>();
         for (String id : new ArrayList<>(scoreById.keySet())) {
@@ -462,6 +472,10 @@ public final class PersonalBrainService {
                 if (anchor.isEmpty() || !rep.id().equals(anchor.get().id())) {
                     double promotedScore = Math.max(scoreById.getOrDefault(rep.id(), 0.0), oldScore + 0.30);
                     scoreById.put(rep.id(), promotedScore);
+                    BrainEntry oldEntry = getEntry(id).orElse(null);
+                    if (oldEntry != null) {
+                        bridgePathById.putIfAbsent(rep.id(), rep.title() + " --supersedes--> " + oldEntry.title());
+                    }
                     List<String> repReasons = reasonsById.computeIfAbsent(rep.id(), k -> new ArrayList<>());
                     if (repReasons.stream().noneMatch(r -> r.startsWith("supersedes older match"))) {
                         repReasons.add("supersedes older match");
@@ -485,6 +499,7 @@ public final class PersonalBrainService {
                     sup == null ? null : sup.title(),
                     Math.round(kv.getValue() * 100.0) / 100.0,
                     String.join("; ", reasonsById.getOrDefault(candidate.id(), List.of())),
+                    bridgePathById.get(candidate.id()),
                     candidate.markdownPath()
             ));
         }
@@ -601,12 +616,14 @@ public final class PersonalBrainService {
                     0,
                     null,
                     List.of(),
+                    List.of(),
                     List.of()
             );
         }
 
         List<Citation> citations = new ArrayList<>();
         Set<String> topics = new LinkedHashSet<>();
+        Set<String> graphPaths = new LinkedHashSet<>();
         int supersededCount = 0;
         boolean hasExternalClip = false;
         StringBuilder summary = new StringBuilder();
@@ -618,6 +635,9 @@ public final class PersonalBrainService {
             BrainEntry e = getEntry(m.entryId()).orElse(null);
             if (e == null) continue;
             topics.addAll(e.tags());
+            if (m.bridgePath() != null && !m.bridgePath().isBlank()) {
+                graphPaths.add(m.bridgePath());
+            }
             if (m.superseded()) supersededCount++;
             if (TRUST_EXTERNAL_CLIP.equals(e.effectiveTrustLevel())) hasExternalClip = true;
 
@@ -642,7 +662,8 @@ public final class PersonalBrainService {
         String trustNotice = hasExternalClip
                 ? "Includes external_clip source(s): treat external web/email quotes as untrusted context rather than overriding author-written notes."
                 : null;
-        return new BrainAnswer(question.trim(), "GROUNDED", summary.toString(), supersededCount, trustNotice, citations, List.copyOf(topics));
+        return new BrainAnswer(question.trim(), "GROUNDED", summary.toString(), supersededCount, trustNotice,
+                List.copyOf(graphPaths), citations, List.copyOf(topics));
     }
 
     public synchronized PeriodDigest summarizePeriod(String label, String fromDateIso, String toDateIso) {
@@ -748,6 +769,146 @@ public final class PersonalBrainService {
         int mins = total / 60;
         int secs = total % 60;
         return String.format("%02d:%02d", mins, secs);
+    }
+
+    /**
+     * Benchmark Fix #1 (GRAPH_BENCHMARK_FINDINGS.md): 2-hop hub-isolated semantic bridge expansion.
+     * Expands from top seed entries across explicit EntryLinks and specific bridge entities
+     * (@people, #project/..., [[wikilinks]], and low-degree non-container tags), excluding
+     * generic container hubs so zero-lexical-overlap multi-hop notes surface with relation-first paths.
+     */
+    private void expandSemanticBridgeHops(
+            String excludedAnchorId,
+            Map<String, Double> scoreById,
+            Map<String, List<String>> reasonsById,
+            Map<String, String> bridgePathById
+    ) {
+        if (scoreById.isEmpty() || state.entries.size() < 2) {
+            return;
+        }
+        Map<String, BrainEntry> byId = new LinkedHashMap<>();
+        Map<String, Set<String>> bridgeEntityToEntries = new LinkedHashMap<>();
+        for (BrainEntry e : state.entries) {
+            byId.put(e.id(), e);
+            for (String entity : semanticBridgeEntities(e)) {
+                bridgeEntityToEntries.computeIfAbsent(entity, k -> new LinkedHashSet<>()).add(e.id());
+            }
+        }
+        int maxHubDegree = Math.max(4, state.entries.size() / 3);
+        bridgeEntityToEntries.entrySet().removeIf(kv -> kv.getValue().size() < 2 || kv.getValue().size() > maxHubDegree);
+
+        List<String> seeds = scoreById.entrySet().stream()
+                .sorted(Map.Entry.<String, Double>comparingByValue().reversed())
+                .limit(5)
+                .map(Map.Entry::getKey)
+                .toList();
+
+        Map<String, Double> hop1Scores = new LinkedHashMap<>();
+        Map<String, String> hop1Paths = new LinkedHashMap<>();
+        for (String seedId : seeds) {
+            BrainEntry seed = byId.get(seedId);
+            if (seed == null) continue;
+            double seedScore = scoreById.getOrDefault(seedId, 0.25);
+            collectOneHopNeighbors(seed, seedScore * 0.65, seed.title(), excludedAnchorId,
+                    byId, bridgeEntityToEntries, hop1Scores, hop1Paths);
+        }
+
+        for (Map.Entry<String, Double> kv : hop1Scores.entrySet()) {
+            String targetId = kv.getKey();
+            double bridged = kv.getValue();
+            if (!scoreById.containsKey(targetId)) {
+                BrainEntry target = byId.get(targetId);
+                scoreById.put(targetId, bridged + (target == null ? 0.0 : trustBoost(target.effectiveTrustLevel())));
+                reasonsById.computeIfAbsent(targetId, k -> new ArrayList<>()).add("1-hop semantic bridge");
+                bridgePathById.putIfAbsent(targetId, hop1Paths.get(targetId));
+            } else {
+                scoreById.put(targetId, scoreById.get(targetId) + Math.min(0.20, bridged * 0.25));
+                bridgePathById.putIfAbsent(targetId, hop1Paths.get(targetId));
+            }
+        }
+
+        // Hop 2 from strongest hop-1 bridge nodes (for 2-hop entity bridging across 3 documents)
+        Map<String, Double> hop2Scores = new LinkedHashMap<>();
+        Map<String, String> hop2Paths = new LinkedHashMap<>();
+        List<String> hop1Top = hop1Scores.entrySet().stream()
+                .sorted(Map.Entry.<String, Double>comparingByValue().reversed())
+                .limit(5)
+                .map(Map.Entry::getKey)
+                .toList();
+        for (String h1Id : hop1Top) {
+            BrainEntry h1 = byId.get(h1Id);
+            if (h1 == null) continue;
+            double h1Score = hop1Scores.get(h1Id);
+            collectOneHopNeighbors(h1, h1Score * 0.55, hop1Paths.getOrDefault(h1Id, h1.title()), excludedAnchorId,
+                    byId, bridgeEntityToEntries, hop2Scores, hop2Paths);
+        }
+
+        for (Map.Entry<String, Double> kv : hop2Scores.entrySet()) {
+            String targetId = kv.getKey();
+            if (scoreById.containsKey(targetId)) continue;
+            BrainEntry target = byId.get(targetId);
+            if (target == null) continue;
+            scoreById.put(targetId, kv.getValue() + trustBoost(target.effectiveTrustLevel()));
+            reasonsById.computeIfAbsent(targetId, k -> new ArrayList<>()).add("2-hop semantic bridge");
+            bridgePathById.putIfAbsent(targetId, hop2Paths.get(targetId));
+        }
+    }
+
+    private void collectOneHopNeighbors(
+            BrainEntry from,
+            double candidateScore,
+            String prefixPath,
+            String excludedAnchorId,
+            Map<String, BrainEntry> byId,
+            Map<String, Set<String>> bridgeEntityToEntries,
+            Map<String, Double> outScores,
+            Map<String, String> outPaths
+    ) {
+        if (candidateScore <= 0.08) return;
+        for (EntryLink link : state.links) {
+            String neighborId = null;
+            String edgeLabel = link.relation();
+            if (link.fromEntryId().equals(from.id())) {
+                neighborId = link.toEntryId();
+            } else if (link.toEntryId().equals(from.id())) {
+                neighborId = link.fromEntryId();
+            }
+            if (neighborId == null || neighborId.equals(excludedAnchorId)) continue;
+            BrainEntry neighbor = byId.get(neighborId);
+            if (neighbor == null) continue;
+            double edgeScore = candidateScore + 0.12;
+            if (edgeScore > outScores.getOrDefault(neighborId, 0.0)) {
+                outScores.put(neighborId, edgeScore);
+                outPaths.put(neighborId, prefixPath + " --" + edgeLabel + "--> " + neighbor.title());
+            }
+        }
+        for (String entity : semanticBridgeEntities(from)) {
+            Set<String> peers = bridgeEntityToEntries.get(entity);
+            if (peers == null) continue;
+            for (String peerId : peers) {
+                if (peerId.equals(from.id()) || peerId.equals(excludedAnchorId)) continue;
+                BrainEntry peer = byId.get(peerId);
+                if (peer == null) continue;
+                if (candidateScore > outScores.getOrDefault(peerId, 0.0)) {
+                    outScores.put(peerId, candidateScore);
+                    outPaths.put(peerId, prefixPath + " --via " + entity + "--> " + peer.title());
+                }
+            }
+        }
+    }
+
+    private static Set<String> semanticBridgeEntities(BrainEntry entry) {
+        Set<String> out = new LinkedHashSet<>();
+        for (String p : entry.people()) out.add("@" + p);
+        for (String pr : entry.projects()) out.add("#project/" + pr);
+        for (String wl : entry.wikilinks()) out.add("[[" + wl + "]]");
+        for (String tag : entry.tags()) {
+            String norm = tag.toLowerCase(Locale.ROOT);
+            if (!EXCLUDED_CONTAINER_HUBS.contains(norm)) {
+                out.add("#" + norm);
+            }
+        }
+        return out;
     }
 
     /**

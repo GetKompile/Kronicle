@@ -25,6 +25,10 @@
     "knowledge_search",
     "rag_search",
     "graph_search",
+    "graph_aggregate",
+    "ask_graph_verify",
+    "ask_graph_query",
+    "ask_graph_explain",
     "model_runtime",
     "pipeline"
   ],

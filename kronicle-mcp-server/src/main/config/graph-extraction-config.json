@@ -1,6 +1,11 @@
 {
   "passStrategy": "LIGHTWEIGHT_ENTITIES_AND_LINKS",
   "enforceStrictOntology": false,
+  "openSchemaVerification": true,
+  "semanticPprHops": 2,
+  "serializeRelationFirst": true,
+  "excludeHubTypes": ["DOCUMENT", "CHUNK", "FOLDER", "TOPIC", "KNOWLEDGE_BASE"],
+  "deterministicTableProjection": true,
   "preserveWikilinks": true,
   "preserveHashtags": true,
   "defaultEntityLabels": ["person", "topic", "project", "place", "source"],

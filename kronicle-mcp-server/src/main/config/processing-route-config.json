@@ -3,6 +3,8 @@
   "audioModel": "whisper",
   "pdfProcessingMode": "AUTO",
   "visionOcrSlot": "active-multimodal-chat",
+  "preserveRawTextForTables": true,
+  "deterministicTableGraphExtraction": true,
   "excelFormulaGraphEnabled": false,
   "erpConnectorsEnabled": false
 }
