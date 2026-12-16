@@ -1,0 +1,39 @@
+{
+  "mcpServers": {
+    "kronicle": {
+      "command": "${KRONICLE_JAVA}",
+      "cwd": "${KRONICLE_RUNTIME_DIR}",
+      "required": true,
+      "env": {
+        "KRONICLE_KOMPILE_HARNESS_CHILD": "true",
+        "KRONICLE_PRODUCT_BOOTSTRAP": "true"
+      },
+      "args": [
+        "-Dfile.encoding=UTF-8",
+        "-Djava.awt.headless=true",
+        "-Duser.dir=${KRONICLE_RUNTIME_DIR}",
+        "-cp",
+        "${KRONICLE_DIST_HOME}/lib/kronicle-mcp-server.jar:${KRONICLE_DIST_HOME}/lib/deps/*",
+        "ai.kompile.kronicle.mcp.KronicleMcpServerApplication",
+        "--mcp.server.transport=stdio"
+      ]
+    }
+  },
+  "kompile.dashboard": {
+    "server": "kronicle",
+    "tool": "mcp__kronicle__kronicle_dashboard",
+    "readOnly": true,
+    "arguments": {},
+    "refreshAfterTools": [
+      "mcp__kronicle__capture_note",
+      "mcp__kronicle__append_daily_log",
+      "mcp__kronicle__transcribe_audio_entry",
+      "mcp__kronicle__clip_source",
+      "mcp__kronicle__capture_visual_note",
+      "mcp__kronicle__link_entries",
+      "mcp__kronicle__garden_inbox",
+      "mcp__kronicle__load_starter_notebook",
+      "mcp__kronicle__sync_brain_source"
+    ]
+  }
+}

@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "kronicle": {
+      "command": "kronicle",
+      "args": ["server", "--transport", "stdio", "--port", "0"]
+    }
+  }
+}

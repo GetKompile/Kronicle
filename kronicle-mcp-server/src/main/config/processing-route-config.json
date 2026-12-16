@@ -1,0 +1,8 @@
+{
+  "audioTranscriptionEnabled": true,
+  "audioModel": "whisper",
+  "pdfProcessingMode": "AUTO",
+  "visionOcrSlot": "active-multimodal-chat",
+  "excelFormulaGraphEnabled": false,
+  "erpConnectorsEnabled": false
+}

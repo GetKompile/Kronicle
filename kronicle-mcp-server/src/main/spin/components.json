@@ -1,0 +1,37 @@
+{
+  "schemaVersion": 1,
+  "id": "kronicle",
+  "displayName": "Kronicle",
+  "command": "kronicle",
+  "runtimeComponents": [
+    "kompile-cli",
+    "kompile-agent",
+    "kompile-model",
+    "kompile-app-cli",
+    "kompile-component",
+    "kompile-chat-harness",
+    "kompile-local-runtime"
+  ],
+  "runtimeRoots": ["bin", "lib", "libexec", "runtime", "share", "conf", "jbang-catalog.json", ".dist-info.json", ".variant", ".version"],
+  "productRoots": ["bin", "lib", "libexec", "share"],
+  "productRequired": [
+    "bin/kronicle",
+    "lib/kronicle-mcp-server.jar",
+    "libexec/kronicle-server",
+    "share/kronicle/VERSION",
+    "share/kronicle/harness/product-chat-policy.json",
+    "share/kronicle/harness/product-mcp.json",
+    "share/kronicle/harness/.mcp.json",
+    "share/kronicle/harness/AGENTS.md",
+    "share/kronicle/harness/.kompile/roles/kronicle-recorder.md",
+    "share/kronicle/harness/.kompile/skills/kronicle-capture.md",
+    "share/kronicle/harness/.kompile/skills/kronicle-voice.md",
+    "share/kronicle/harness/.kompile/skills/kronicle-garden.md",
+    "share/kronicle/harness/.kompile/skills/kronicle-recall.md",
+    "share/kronicle/harness/.kompile/skills/kronicle-digest.md",
+    "share/kronicle/harness/.kompile/skills/kronicle-sync.md",
+    "share/kronicle/harness/.web/index.html",
+    "share/kronicle/harness/.web/main.js"
+  ],
+  "entrypoint": "components/kronicle/bin/kronicle"
+}

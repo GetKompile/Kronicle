@@ -1,0 +1,28 @@
+{
+  "schemaVersion": "kronicle.spin-profile.v1",
+  "profileId": "kronicle-personal-brain",
+  "defaultCapturePreset": "personal-notes-and-voice",
+  "graphStyle": "light-emergent-graph",
+  "enabledExtensions": [
+    "builtin.knowledge",
+    "builtin.graph",
+    "builtin.crawl",
+    "builtin.model",
+    "builtin.pipeline"
+  ],
+  "disabledExtensions": [
+    "builtin.code"
+  ],
+  "enabledLoaders": [
+    "audio-loader",
+    "dictation",
+    "obsidian-vault",
+    "workspace-feeds",
+    "web-and-markdown",
+    "vlm-ocr-flexible"
+  ],
+  "disabledLoaders": [
+    "erp-11-connectors",
+    "excel-formula-graph"
+  ]
+}

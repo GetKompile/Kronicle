@@ -1,0 +1,30 @@
+{
+  "schemaVersion": "kronicle.crawl-presets.v1",
+  "defaultPreset": "personal-notes-and-voice",
+  "presets": [
+    {
+      "id": "personal-notes-and-voice",
+      "pipelineId": "standard-text",
+      "chunkerName": "markdown-aware",
+      "chunkSize": 900,
+      "chunkOverlap": 120,
+      "steps": ["LOADING", "MARKDOWN_EXTRACTION", "CHUNKING", "LEXICAL_INDEX", "GRAPH_EXTRACTION", "VECTOR_INDEXING"]
+    },
+    {
+      "id": "scans-screenshots-and-books",
+      "pipelineId": "vlm-ocr-pdf",
+      "chunkerName": "markdown-aware",
+      "chunkSize": 1000,
+      "chunkOverlap": 150,
+      "steps": ["LOADING", "MARKDOWN_EXTRACTION", "CHUNKING", "LEXICAL_INDEX", "GRAPH_EXTRACTION", "VECTOR_INDEXING"]
+    },
+    {
+      "id": "deep-archive-garden",
+      "pipelineId": "chat-model-document",
+      "chunkerName": "markdown-aware",
+      "chunkSize": 1000,
+      "chunkOverlap": 150,
+      "steps": ["LOADING", "MARKDOWN_EXTRACTION", "CHUNKING", "LEXICAL_INDEX", "GRAPH_EXTRACTION", "VECTOR_INDEXING", "ENTITY_RESOLUTION", "ENRICHMENT"]
+    }
+  ]
+}

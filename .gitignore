@@ -1,0 +1,10 @@
+target/
+frontend/node_modules/
+frontend/packages/*/dist/
+frontend/apps/*/dist/
+docs/node_modules/
+docs/.vitepress/cache/
+docs/.vitepress/dist/
+.idea/
+*.iml
+.DS_Store

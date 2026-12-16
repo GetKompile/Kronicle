@@ -1,0 +1,5 @@
+{
+  "enabled": true,
+  "readOnlyByDefault": false,
+  "allowedActions": ["capture_note", "append_daily_log", "ask_personal_brain", "recall_timeline"]
+}

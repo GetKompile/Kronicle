@@ -1,0 +1,10 @@
+{
+  "id": "kronicle-obsidian-bridge",
+  "name": "Kronicle Personal Brain Bridge",
+  "version": "0.1.0",
+  "minAppVersion": "1.5.0",
+  "description": "Capture notes, append to Daily Chronicle, and insert cited personal-brain recall directly inside Obsidian.",
+  "author": "GetKompile",
+  "authorUrl": "https://getkompile.github.io/Kronicle/",
+  "isDesktopOnly": true
+}

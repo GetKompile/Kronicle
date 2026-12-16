@@ -1,0 +1,69 @@
+{
+  "schemaVersion": "kompile.product-chat-policy.v1",
+  "id": "kronicle-personal-brain",
+  "title": "Kronicle",
+  "role": "kronicle-recorder",
+  "roleFile": ".kompile/roles/kronicle-recorder.md",
+  "mcpConfigFile": "product-mcp.json",
+  "assetsDirectory": ".web",
+  "nativeTools": [
+    "mcp_tool_search",
+    "mcp_tool_call",
+    "dictation",
+    "memory",
+    "semantic_memory",
+    "ambient_garden",
+    "integrations",
+    "sources",
+    "crawl_discover",
+    "crawl_source",
+    "crawl_documents",
+    "crawl_control",
+    "crawl_result",
+    "knowledge_graph",
+    "knowledge_status",
+    "knowledge_search",
+    "rag_search",
+    "graph_search",
+    "model_runtime",
+    "pipeline"
+  ],
+  "mcpServers": ["kronicle"],
+  "readCapabilities": {
+    "connection": "mcp__kronicle__get_kronicle_connection",
+    "dashboard": "mcp__kronicle__kronicle_dashboard",
+    "knowledge": "mcp__kronicle__kronicle_knowledge_workspace"
+  },
+  "domainProxy": {
+    "runtimeHeader": "X-Kronicle-Runtime-Id",
+    "connectionSchema": "kronicle.connection.v1",
+    "routes": [
+      { "path": "/api/kronicle/dashboard", "methods": ["GET"] },
+      { "path": "/api/kronicle/entries", "methods": ["GET"] },
+      { "path": "/api/kronicle/entries/capture", "methods": ["POST"] },
+      { "path": "/api/kronicle/daily", "methods": ["POST"] },
+      { "path": "/api/kronicle/timeline", "methods": ["GET"] },
+      { "path": "/api/kronicle/threads", "methods": ["GET"] },
+      { "path": "/api/kronicle/garden", "methods": ["POST"] },
+      { "path": "/api/kronicle/notebooks", "methods": ["GET"] },
+      { "path": "/api/kronicle/notebooks/{notebookId}/load", "methods": ["POST"] },
+      { "path": "/api/kronicle/integrations", "methods": ["GET"] },
+      { "path": "/api/kronicle/profile", "methods": ["GET"] },
+      { "path": "/api/kronicle/profile/toggle", "methods": ["POST"] },
+      { "path": "/api/kronicle/models/select", "methods": ["POST"] }
+    ]
+  },
+  "ui": {
+    "subtitle": "local-first personal brain & knowledge recorder",
+    "panelProtocol": "kronicle.brain-panels.v1",
+    "panelTitle": "Kronicle Personal Brain & Timeline",
+    "sessionLabel": "recording session",
+    "approvalsLabel": "vault sync & inbox gardening approvals",
+    "scopeFields": [
+      { "key": "topic", "label": "Topic or Tag", "type": "string" },
+      { "key": "date", "label": "Chronicle Date", "type": "string" }
+    ]
+  },
+  "idleTimeoutSeconds": 1800,
+  "turnTimeoutSeconds": 300
+}

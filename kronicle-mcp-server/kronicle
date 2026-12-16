@@ -1,0 +1,286 @@
+#!/usr/bin/env bash
+# Kronicle — dedicated local-first personal brain & knowledge recorder harness.
+#
+# Keeps Kompile's reasoning runtime and Kronicle's personal-brain MCP server in
+# separate processes, isolated under ~/.kronicle (never modifying ~/.kompile).
+set -euo pipefail
+
+PRODUCT_ID="${KRONICLE_PRODUCT_ID:-kronicle}"
+PRODUCT_NAME="${KRONICLE_PRODUCT_NAME:-Kronicle}"
+PRODUCT_ROLE="${KRONICLE_ROLE:-kronicle-recorder}"
+KRONICLE_HOME="${KRONICLE_HOME:-$HOME/.kronicle}"
+KRONICLE_WORKSPACE="${KRONICLE_WORKSPACE:-$KRONICLE_HOME/kompile-harness}"
+
+SCRIPT_SOURCE="${BASH_SOURCE[0]}"
+while [ -L "$SCRIPT_SOURCE" ]; do
+    LINK_DIR="$(cd -P "$(dirname "$SCRIPT_SOURCE")" && pwd)"
+    SCRIPT_SOURCE="$(readlink "$SCRIPT_SOURCE")"
+    [[ "$SCRIPT_SOURCE" != /* ]] && SCRIPT_SOURCE="$LINK_DIR/$SCRIPT_SOURCE"
+done
+SCRIPT_DIR="$(cd -P "$(dirname "$SCRIPT_SOURCE")" && pwd)"
+
+resolve_dist_home() {
+    if [ -n "${KRONICLE_DIST_HOME:-}" ] && [ -d "$KRONICLE_DIST_HOME" ]; then
+        printf '%s' "$KRONICLE_DIST_HOME"
+        return 0
+    fi
+    if [ -f "$SCRIPT_DIR/../share/kronicle/VERSION" ]; then
+        (cd "$SCRIPT_DIR/.." && pwd)
+        return 0
+    fi
+    if [ -d "$SCRIPT_DIR/src/main/harness" ]; then
+        printf '%s' "$SCRIPT_DIR"
+        return 0
+    fi
+    (cd "$SCRIPT_DIR/.." && pwd)
+}
+
+DIST_HOME="$(resolve_dist_home)"
+export KRONICLE_DIST_HOME="$DIST_HOME"
+export KRONICLE_HOME
+export KRONICLE_WORKSPACE
+
+resolve_harness_template_dir() {
+    if [ -d "$DIST_HOME/share/kronicle/harness" ]; then
+        printf '%s' "$DIST_HOME/share/kronicle/harness"
+    elif [ -d "$DIST_HOME/src/main/harness" ]; then
+        printf '%s' "$DIST_HOME/src/main/harness"
+    else
+        return 1
+    fi
+}
+
+resolve_kompile_home() {
+    if [ -n "${KOMPILE_INSTALL_DIR:-}" ] && [ -x "$KOMPILE_INSTALL_DIR/bin/kompile" ]; then
+        printf '%s' "$KOMPILE_INSTALL_DIR"
+        return 0
+    fi
+    if [ -x "$DIST_HOME/runtime/kompile/bin/kompile" ]; then
+        printf '%s' "$DIST_HOME/runtime/kompile"
+        return 0
+    fi
+    if [ -x "$HOME/.kompile/bin/kompile" ]; then
+        printf '%s' "$HOME/.kompile"
+        return 0
+    fi
+    return 1
+}
+
+resolve_server_exec() {
+    if [ -x "$DIST_HOME/libexec/kronicle-server" ]; then
+        printf '%s' "$DIST_HOME/libexec/kronicle-server"
+    elif [ -x "$DIST_HOME/start-mcp-server.sh" ]; then
+        printf '%s' "$DIST_HOME/start-mcp-server.sh"
+    else
+        echo "error: kronicle-server launcher not found under $DIST_HOME" >&2
+        return 1
+    fi
+}
+
+resolve_version() {
+    if [ -f "$DIST_HOME/share/kronicle/VERSION" ]; then
+        tr -d '\r\n' < "$DIST_HOME/share/kronicle/VERSION"
+    else
+        printf '0.1.0-SNAPSHOT'
+    fi
+}
+
+provision_workspace() {
+    local tpl
+    tpl="$(resolve_harness_template_dir)"
+    mkdir -p \
+        "$KRONICLE_WORKSPACE/.kompile/roles" \
+        "$KRONICLE_WORKSPACE/.kompile/skills" \
+        "$KRONICLE_WORKSPACE/data/input_documents/kronicle" \
+        "$KRONICLE_WORKSPACE/data/kronicle"
+
+    local self_cmd="$SCRIPT_DIR/kronicle"
+    cat > "$KRONICLE_WORKSPACE/.mcp.json" <<EOF
+{
+  "mcpServers": {
+    "kronicle": {
+      "command": "${self_cmd}",
+      "required": true,
+      "env": {
+        "KRONICLE_KOMPILE_HARNESS_CHILD": "true",
+        "KRONICLE_WORKSPACE": "${KRONICLE_WORKSPACE}",
+        "KRONICLE_DIST_HOME": "${DIST_HOME}"
+      },
+      "args": ["server", "--transport", "stdio", "--port", "0"]
+    }
+  },
+  "kompile.dashboard": {
+    "server": "kronicle",
+    "tool": "mcp__kronicle__kronicle_dashboard",
+    "readOnly": true,
+    "arguments": {},
+    "refreshAfterTools": [
+      "mcp__kronicle__capture_note",
+      "mcp__kronicle__append_daily_log",
+      "mcp__kronicle__transcribe_audio_entry",
+      "mcp__kronicle__clip_source",
+      "mcp__kronicle__capture_visual_note",
+      "mcp__kronicle__garden_inbox",
+      "mcp__kronicle__load_starter_notebook"
+    ]
+  }
+}
+EOF
+
+    if [ "${KRONICLE_HARNESS_SYNC:-1}" != "0" ]; then
+        cp "$tpl/AGENTS.md" "$KRONICLE_WORKSPACE/AGENTS.md"
+        cp "$tpl/.kompile/roles/kronicle-recorder.md" "$KRONICLE_WORKSPACE/.kompile/roles/kronicle-recorder.md"
+        cp "$tpl/.kompile/skills"/kronicle-*.md "$KRONICLE_WORKSPACE/.kompile/skills/"
+        [ -f "$tpl/product-chat-policy.json" ] && cp "$tpl/product-chat-policy.json" "$KRONICLE_WORKSPACE/product-chat-policy.json"
+        if [ -f "$tpl/product-mcp.json" ]; then
+            local java_bin="${KRONICLE_JAVA:-${JAVA_HOME:+$JAVA_HOME/bin/java}}"
+            java_bin="${java_bin:-$(command -v java || echo java)}"
+            python3 - "$tpl/product-mcp.json" "$KRONICLE_WORKSPACE/product-mcp.json" "$java_bin" "$KRONICLE_WORKSPACE" "$DIST_HOME" <<'PY'
+import sys
+from pathlib import Path
+src, dst, java_bin, rt_dir, dist_home = sys.argv[1:6]
+text = Path(src).read_text(encoding="utf-8")
+text = (text
+        .replace("${KRONICLE_JAVA}", java_bin)
+        .replace("${KRONICLE_RUNTIME_DIR}", rt_dir)
+        .replace("${KRONICLE_DIST_HOME}", dist_home))
+Path(dst).write_text(text, encoding="utf-8")
+PY
+        fi
+        if [ -d "$tpl/.web" ]; then
+            mkdir -p "$KRONICLE_WORKSPACE/.web"
+            cp -a "$tpl/.web/." "$KRONICLE_WORKSPACE/.web/"
+        fi
+    fi
+
+    local cfg_src=""
+    if [ -d "$DIST_HOME/share/kronicle/config" ]; then
+        cfg_src="$DIST_HOME/share/kronicle/config"
+    elif [ -d "$DIST_HOME/src/main/config" ]; then
+        cfg_src="$DIST_HOME/src/main/config"
+    fi
+    if [ -n "$cfg_src" ]; then
+        mkdir -p "$KRONICLE_WORKSPACE/config"
+        for f in "$cfg_src"/*.json; do
+            [ -f "$f" ] || continue
+            local base
+            base="$(basename "$f")"
+            [ ! -f "$KRONICLE_WORKSPACE/config/$base" ] && cp "$f" "$KRONICLE_WORKSPACE/config/$base"
+        done
+    fi
+}
+
+run_doctor() {
+    local version kompile_home server_exec tpl java_bin
+    version="$(resolve_version)"
+    echo "==> ${PRODUCT_NAME} Harness Doctor (v${version})"
+    echo "  dist home:  ${DIST_HOME}"
+    echo "  home:       ${KRONICLE_HOME}"
+    echo "  workspace:  ${KRONICLE_WORKSPACE}"
+
+    java_bin="${KRONICLE_JAVA:-${JAVA_HOME:+$JAVA_HOME/bin/java}}"
+    java_bin="${java_bin:-$(command -v java || true)}"
+    if [ -z "$java_bin" ]; then
+        echo "  [FAIL] Java 17+ not found on PATH" >&2
+        return 1
+    fi
+    echo "  [OK]   java: $java_bin"
+
+    server_exec="$(resolve_server_exec)"
+    echo "  [OK]   mcp server: $server_exec"
+
+    tpl="$(resolve_harness_template_dir)"
+    for rel in AGENTS.md .mcp.json product-chat-policy.json product-mcp.json .kompile/roles/kronicle-recorder.md; do
+        if [ ! -f "$tpl/$rel" ]; then
+            echo "  [FAIL] missing harness asset: $tpl/$rel" >&2
+            return 1
+        fi
+    done
+    echo "  [OK]   harness assets: $tpl"
+
+    if kompile_home="$(resolve_kompile_home)"; then
+        echo "  [OK]   kompile runtime: $kompile_home"
+    else
+        echo "  [WARN] kompile runtime not found (install Kompile or bundle runtime/kompile)"
+    fi
+}
+
+usage() {
+    cat <<'USAGE'
+Kronicle — Local-First Personal Brain & Knowledge Recorder
+
+Usage: kronicle <command> [OPTIONS]
+
+Commands:
+  chat [ARGS...]          Start interactive Kronicle terminal chat
+  web [ARGS...]           Start Kronicle browser chat + Personal Brain panels
+  server [ARGS...]        Run standalone Kronicle MCP server (stdio or localhost HTTP)
+  exec "<prompt>"         Run a single non-interactive personal-brain prompt
+  crawl [ARGS...]         Crawl data/input_documents/kronicle/ into your local graph
+  profile                 Print Kronicle's curated component profile
+  models                  Print Kronicle's flexible model slots (Whisper, BGE English + M3, Vision/OCR)
+  doctor                  Check runtime, MCP server, and harness assets
+  version                 Print Kronicle version
+  help                    Show this help message
+USAGE
+}
+
+CMD="${1:-chat}"
+if [ "$#" -gt 0 ]; then
+    shift
+fi
+
+case "$CMD" in
+    -h|--help|help)
+        usage
+        ;;
+    version|--version)
+        echo "${PRODUCT_NAME} $(resolve_version)"
+        ;;
+    doctor)
+        run_doctor
+        ;;
+    server)
+        exec "$(resolve_server_exec)" "$@"
+        ;;
+    chat)
+        provision_workspace
+        KOMPILE_HOME="$(resolve_kompile_home)" || { echo "error: Kompile runtime not found" >&2; exit 1; }
+        cd "$KRONICLE_WORKSPACE"
+        exec "$KOMPILE_HOME/bin/kompile" chat --role "$PRODUCT_ROLE" "$@"
+        ;;
+    web)
+        provision_workspace
+        KOMPILE_HOME="$(resolve_kompile_home)" || { echo "error: Kompile runtime not found" >&2; exit 1; }
+        cd "$KRONICLE_WORKSPACE"
+        export KOMPILE_CHAT_PRODUCT_PROFILE="$KRONICLE_WORKSPACE/product-chat-policy.json"
+        exec "$KOMPILE_HOME/bin/kompile" chat --web --role "$PRODUCT_ROLE" "$@"
+        ;;
+    exec)
+        provision_workspace
+        KOMPILE_HOME="$(resolve_kompile_home)" || { echo "error: Kompile runtime not found" >&2; exit 1; }
+        cd "$KRONICLE_WORKSPACE"
+        exec "$KOMPILE_HOME/bin/kompile" chat --role "$PRODUCT_ROLE" --prompt "$@"
+        ;;
+    crawl)
+        provision_workspace
+        KOMPILE_HOME="$(resolve_kompile_home)" || { echo "error: Kompile runtime not found" >&2; exit 1; }
+        cd "$KRONICLE_WORKSPACE"
+        exec "$KOMPILE_HOME/bin/kompile" crawl "$KRONICLE_WORKSPACE/data/input_documents/kronicle" "$@"
+        ;;
+    profile)
+        cfg="${DIST_HOME}/share/kronicle/config/kronicle-profile.json"
+        [ ! -f "$cfg" ] && cfg="${DIST_HOME}/src/main/config/kronicle-profile.json"
+        cat "$cfg"
+        ;;
+    models)
+        cfg="${DIST_HOME}/share/kronicle/config/model-presets.json"
+        [ ! -f "$cfg" ] && cfg="${DIST_HOME}/src/main/config/model-presets.json"
+        cat "$cfg"
+        ;;
+    *)
+        echo "error: unknown command '$CMD'" >&2
+        usage >&2
+        exit 2
+        ;;
+esac

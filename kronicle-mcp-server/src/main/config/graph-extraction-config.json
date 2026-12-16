@@ -1,0 +1,8 @@
+{
+  "passStrategy": "LIGHTWEIGHT_ENTITIES_AND_LINKS",
+  "enforceStrictOntology": false,
+  "preserveWikilinks": true,
+  "preserveHashtags": true,
+  "defaultEntityLabels": ["person", "topic", "project", "place", "source"],
+  "defaultRelations": ["mentions", "relates_to", "follows_up", "supersedes", "inspired_by"]
+}

@@ -1,0 +1,20 @@
+{
+  "name": "kronicle-harness-frontend",
+  "private": true,
+  "description": "Zero-Angular TypeScript SDK and managed web Personal Brain & Timeline panels for Kronicle Harness.",
+  "workspaces": [
+    "packages/brain-api",
+    "apps/kronicle-brain-panels"
+  ],
+  "scripts": {
+    "build": "node tools/build-all.cjs",
+    "test": "node tools/build-all.cjs && node --test test/*.spec.cjs"
+  },
+  "devDependencies": {
+    "esbuild": "^0.24.0",
+    "typescript": "^5.6.3"
+  },
+  "engines": {
+    "node": ">=18.18"
+  }
+}

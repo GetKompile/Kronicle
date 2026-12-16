@@ -1,0 +1,42 @@
+{
+  "schemaVersion": "kronicle.model-presets.v1",
+  "slots": {
+    "speech": {
+      "default": "whisper",
+      "runtime": "kompile-loader-audio / dictation",
+      "flexible": true,
+      "notes": "De facto speech-to-text standard for voice memos, meetings, and audio/video files."
+    },
+    "embeddingEnglish": {
+      "default": "bge-base-en-v1.5",
+      "options": ["bge-small-en-v1.5", "bge-base-en-v1.5", "bge-large-en-v1.5"],
+      "runtime": "local-runtime",
+      "flexible": true,
+      "notes": "Includes both small/fast and larger English BGE variants (keep optimizerFp16=false)."
+    },
+    "embeddingMultilingual": {
+      "default": "bge-m3",
+      "options": ["bge-m3"],
+      "runtime": "local-runtime",
+      "flexible": true,
+      "notes": "1024-dim, 8K-context multilingual encoder for 100+ languages and long notes."
+    },
+    "reranker": {
+      "default": "ms-marco-MiniLM-L-6-v2",
+      "options": ["ms-marco-MiniLM-L-6-v2", "ms-marco-MiniLM-L-12-v2", "none"],
+      "runtime": "local-runtime",
+      "flexible": true
+    },
+    "visionOcr": {
+      "default": "active-multimodal-chat",
+      "options": ["active-multimodal-chat", "smoldocling-256m", "florence-2-base", "florence-2-large", "smolvlm-instruct"],
+      "runtime": "pipeline-serving or active multimodal provider",
+      "flexible": true,
+      "notes": "Swappable Vision/OCR slot — never locked to a single model."
+    },
+    "chatLlm": {
+      "default": "active-provider-or-kompile-local",
+      "flexible": true
+    }
+  }
+}
