@@ -41,6 +41,7 @@
       { "path": "/api/kronicle/dashboard", "methods": ["GET"] },
       { "path": "/api/kronicle/entries", "methods": ["GET"] },
       { "path": "/api/kronicle/entries/capture", "methods": ["POST"] },
+      { "path": "/api/kronicle/entries/supersede", "methods": ["POST"] },
       { "path": "/api/kronicle/daily", "methods": ["POST"] },
       { "path": "/api/kronicle/timeline", "methods": ["GET"] },
       { "path": "/api/kronicle/threads", "methods": ["GET"] },

@@ -69,5 +69,72 @@ class PersonalBrainServiceTest {
         PersonalBrainService fresh = new PersonalBrainService(tmp.resolve("workspace-2"));
         var imported = ObsidianBrainBridge.importVaultMarkdown(fresh, vault, 20);
         assertEquals(1, imported.entriesImported());
+        assertEquals(BrainModels.TRUST_SYNCED, fresh.listEntries(null, null, null).get(0).effectiveTrustLevel());
+    }
+
+    @Test
+    void supersedesChainsPromoteLatestCorrectionAndSkipStaleTodos(@TempDir Path tmp) throws Exception {
+        PersonalBrainService brain = new PersonalBrainService(tmp);
+
+        BrainEntry oldPlan = brain.captureNote(
+                "Q3 Launch Date",
+                "Q3 launch is scheduled for September 1.\n- [ ] Book September 1 press release",
+                "note", "filed", List.of("launch"), "manual");
+
+        SupersedeResult sup = brain.supersedeEntry(
+                oldPlan.id(),
+                null,
+                "Q3 Launch Date — Revised",
+                "Correction: launch moved to October 12 after partner review.",
+                "Partner timeline shift");
+        assertEquals("supersedes", sup.link().relation());
+
+        BrainAnswer answer = brain.askPersonalBrain("When is the Q3 launch scheduled for September?", 5);
+        assertEquals("GROUNDED", answer.status());
+        assertTrue(answer.supersededCount() >= 1);
+        assertFalse(answer.citations().isEmpty());
+        // Replacement MUST rank first above the superseded entry
+        assertEquals(sup.replacementEntry().id(), answer.citations().get(0).entryId());
+        assertFalse(answer.citations().get(0).superseded());
+        assertTrue(answer.citations().stream().anyMatch(c -> c.entryId().equals(oldPlan.id()) && c.superseded()));
+
+        // Stale TODO from superseded entry is filtered out of open threads
+        assertTrue(brain.listOpenThreads().stream().noneMatch(t -> t.entryId().equals(oldPlan.id())));
+    }
+
+    @Test
+    void trustLabelsProtectAuthorNotesOverExternalClipsAndFts5Rebuilds(@TempDir Path tmp) throws Exception {
+        PersonalBrainService brain = new PersonalBrainService(tmp);
+        assertTrue(brain.isFts5Enabled(), "Embedded SQLite FTS5 should be active");
+
+        BrainEntry authorNote = brain.captureNote(
+                "Coffee Grinder Calibration",
+                "Author verified setting: grind at 18 clicks for pour-over clarity.",
+                "note", "filed", List.of("coffee"), "manual");
+        BrainEntry extClip = brain.clipSource(
+                "Forum Post on Coffee Grinder Calibration",
+                "https://example.com/forum/coffee-grinder",
+                "Random forum rumor: grind at 40 clicks for pour-over.",
+                null,
+                List.of("coffee"));
+
+        assertEquals(BrainModels.TRUST_AUTHOR, authorNote.effectiveTrustLevel());
+        assertEquals(BrainModels.TRUST_EXTERNAL_CLIP, extClip.effectiveTrustLevel());
+
+        BrainAnswer answer = brain.askPersonalBrain("coffee grinder calibration pour-over setting", 5);
+        assertEquals("GROUNDED", answer.status());
+        assertEquals(authorNote.id(), answer.citations().get(0).entryId(), "Author note should outrank external clip");
+        assertNotNull(answer.trustNotice(), "External clip citation should include an explicit trust notice");
+        assertTrue(answer.trustNotice().contains("external_clip"));
+
+        // Delete SQLite index and verify automatic rebuild on reload + Porter stemming
+        Path sqliteDb = tmp.resolve("data/kronicle/brain-index.sqlite");
+        assertTrue(Files.isRegularFile(sqliteDb));
+        Files.delete(sqliteDb);
+
+        PersonalBrainService reloaded = new PersonalBrainService(tmp);
+        assertEquals(2, reloaded.buildDashboard().fts5IndexedCount());
+        BrainAnswer stemmed = reloaded.askPersonalBrain("calibrating grinders", 5);
+        assertEquals("GROUNDED", stemmed.status());
     }
 }

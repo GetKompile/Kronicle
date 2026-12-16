@@ -87,9 +87,21 @@ public final class KronicleHttpApiServer implements AutoCloseable {
                         body.path("content").asText(""),
                         body.path("kind").asText("note"),
                         body.path("status").asText("inbox"),
+                        body.path("trustLevel").asText(null),
                         tags,
                         body.path("sourceRef").asText("web-panel"));
                 sendJson(exchange, 200, entry);
+                return;
+            }
+            if ("POST".equals(method) && "/api/kronicle/entries/supersede".equals(path)) {
+                JsonNode body = readJsonBody(exchange);
+                var result = brain.supersedeEntry(
+                        body.path("oldEntryId").asText(""),
+                        body.path("replacementEntryId").asText(null),
+                        body.path("newTitle").asText(null),
+                        body.path("newContent").asText(null),
+                        body.path("reason").asText(null));
+                sendJson(exchange, 200, result);
                 return;
             }
             if ("POST".equals(method) && "/api/kronicle/daily".equals(path)) {

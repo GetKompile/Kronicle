@@ -139,6 +139,7 @@ public final class KronicleToolRegistry {
                         "content", prop("string", "Note text in Markdown"),
                         "kind", prop("string", "note | voice | clip | journal | meeting | document (default: note)"),
                         "status", prop("string", "inbox | filed (default: inbox)"),
+                        "trustLevel", prop("string", "Optional trust label: author | synced | external_clip (auto-inferred if omitted)"),
                         "tags", arrayProp("string", "Optional soft tags"),
                         "sourceRef", prop("string", "Optional source label or URL")
                 ), List.of("content")),
@@ -147,6 +148,7 @@ public final class KronicleToolRegistry {
                         args.path("content").asText(""),
                         args.path("kind").asText("note"),
                         args.path("status").asText("inbox"),
+                        args.path("trustLevel").asText(null),
                         readStringList(args.get("tags")),
                         args.path("sourceRef").asText("manual")));
 
@@ -224,6 +226,22 @@ public final class KronicleToolRegistry {
                         args.path("toEntryId").asText(""),
                         args.path("relation").asText("relates_to"),
                         args.path("note").asText("")));
+
+        register("supersede_entry",
+                "Record a correction or updated decision that supersedes an older entry so ask_personal_brain and recall_timeline automatically surface the newest version first.",
+                schema(Map.of(
+                        "oldEntryId", prop("string", "ID of the outdated entry being superseded"),
+                        "replacementEntryId", prop("string", "Optional existing replacement entry ID"),
+                        "newTitle", prop("string", "Optional title for a newly created replacement entry"),
+                        "newContent", prop("string", "Updated content when creating a replacement entry inline"),
+                        "reason", prop("string", "Short explanation of why the decision or fact changed")
+                ), List.of("oldEntryId")),
+                args -> brain.supersedeEntry(
+                        args.path("oldEntryId").asText(""),
+                        args.path("replacementEntryId").asText(null),
+                        args.path("newTitle").asText(null),
+                        args.path("newContent").asText(null),
+                        args.path("reason").asText(null)));
 
         register("tag_entry",
                 "Add or remove soft tags on an existing personal brain entry.",

@@ -82,6 +82,7 @@ public final class ObsidianBrainBridge {
         sb.append("kronicle_id: ").append(entry.id()).append("\n");
         sb.append("kind: ").append(entry.kind()).append("\n");
         sb.append("status: ").append(entry.status()).append("\n");
+        sb.append("trust: ").append(entry.effectiveTrustLevel()).append("\n");
         sb.append("created: ").append(entry.createdAt()).append("\n");
         if (!entry.tags().isEmpty()) {
             sb.append("tags: [").append(String.join(", ", entry.tags())).append("]\n");

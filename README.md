@@ -22,7 +22,8 @@
   - **Vision / OCR:** Swappable slot (`active-multimodal-chat`, `smoldocling-256m`, `florence-2-base`/`large`, `smolvlm-instruct`, or custom local VLM)
   - **Chat / Synthesis:** Your existing AI accounts or offline local models
 - **Personal integrations ready out of the box:** Obsidian vaults & NoteSync, Notion, Google (Drive, Gmail, Docs, Calendar), Email (IMAP), Slack, Discord, and local Markdown folders.
-- **20 bundled personal-brain MCP tools** + 6 `kronicle://` resources + 5 prompts, isolated under `~/.kronicle` (never modifying `~/.kompile`).
+- **Correction-aware recall & source trust:** Built-in SQLite FTS5 BM25 indexing (`brain-index.sqlite`), `supersede_entry` correction chains that automatically promote newer decisions above outdated notes, and `author` / `synced` / `external_clip` trust labels to guard against untrusted clipped text.
+- **21 bundled personal-brain MCP tools** + 6 `kronicle://` resources + 5 prompts, one-command `kronicle setup <claude-code|codex|cursor|all>` client wiring, isolated under `~/.kronicle` (never modifying `~/.kompile`).
 
 ## Quick Start (From Source)
 
@@ -33,11 +34,14 @@
 # 2. Check local runtime & harness assets
 ./kronicle-mcp-server/kronicle doctor
 
-# 3. Launch browser workspace or terminal chat
+# 3. Connect Claude Code, Codex, or Cursor in one command (reversible with --uninstall)
+./kronicle-mcp-server/kronicle setup claude-code
+
+# 4. Launch browser workspace or terminal chat
 ./kronicle-mcp-server/kronicle web --open-browser
 ./kronicle-mcp-server/kronicle chat
 
-# 4. Run standalone MCP server (Claude Desktop, Claude Code, Codex, Cursor)
+# 5. Or run standalone MCP server directly
 ./kronicle-mcp-server/kronicle server --transport stdio --port 0
 ```
 

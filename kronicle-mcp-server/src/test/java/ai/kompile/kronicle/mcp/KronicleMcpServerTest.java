@@ -22,7 +22,7 @@ class KronicleMcpServerTest {
         final KronicleHttpApiServer[] apiRef = new KronicleHttpApiServer[1];
         KronicleToolRegistry registry = new KronicleToolRegistry(brain, () -> apiRef[0].connectionMetadata());
 
-        assertEquals(20, registry.tools().size());
+        assertEquals(21, registry.tools().size());
         assertEquals(6, registry.listResources().size());
         assertEquals(5, registry.listPrompts().size());
 
@@ -51,6 +51,22 @@ class KronicleMcpServerTest {
             assertEquals(200, dashResp.statusCode());
             JsonNode dash = registry.mapper().readTree(dashResp.body());
             assertEquals(3, dash.path("totalEntries").asInt());
+            assertTrue(dash.path("fts5Enabled").asBoolean());
+
+            // Verify supersede_entry via HTTP API
+            String oldId = brain.listEntries(null, null, null).get(0).id();
+            HttpResponse<String> supResp = client.send(
+                    HttpRequest.newBuilder(URI.create(api.baseUrl() + "/api/kronicle/entries/supersede"))
+                            .header("X-Kronicle-Runtime-Id", "kronicle-test")
+                            .header("Content-Type", "application/json")
+                            .POST(HttpRequest.BodyPublishers.ofString(registry.mapper().writeValueAsString(Map.of(
+                                    "oldEntryId", oldId,
+                                    "newContent", "Updated decision superseding previous entry.",
+                                    "reason", "Revision test"))))
+                            .build(),
+                    HttpResponse.BodyHandlers.ofString());
+            assertEquals(200, supResp.statusCode());
+            assertEquals("supersedes", registry.mapper().readTree(supResp.body()).path("link").path("relation").asText());
 
             // Runtime ID mismatch rejected with 409
             HttpResponse<String> badResp = client.send(
