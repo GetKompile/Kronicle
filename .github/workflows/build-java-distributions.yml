@@ -1,0 +1,188 @@
+name: Build Java Distributions
+
+# Mirrors Krucible & Kompile's build-java-distributions.yml for the self-contained
+# portable any-platform Kronicle Harness distribution (zero native binaries, zero Angular).
+
+on:
+  workflow_call:
+    inputs:
+      version:
+        description: Version embedded in archives and transient Maven coordinates
+        type: string
+        default: 0.1.0-SNAPSHOT
+      distribution:
+        description: Java distribution shape to build (harness-any)
+        type: string
+        default: harness-any
+      platforms:
+        description: Comma-separated platform ids to build (any)
+        type: string
+        default: any
+      skip_tests:
+        description: Skip unit tests when building release archives
+        type: boolean
+        default: false
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Version embedded in archives and transient Maven coordinates
+        required: true
+        type: string
+        default: 0.1.0-SNAPSHOT
+      distribution:
+        description: Java distribution shape to build
+        required: true
+        type: choice
+        options:
+          - harness-any
+        default: harness-any
+      platforms:
+        description: Supported release platform ids
+        required: true
+        type: choice
+        options:
+          - any
+        default: any
+      skip_tests:
+        description: Skip unit tests when building release archives
+        required: false
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+env:
+  MAVEN_OPTS: >-
+    -Xmx2g
+    -Daether.transport.http.retryHandler.count=5
+    -Daether.transport.http.retryHandler.interval=2000
+    -Daether.transport.http.retryHandler.intervalMax=15000
+
+jobs:
+  validate:
+    name: Validate Java distribution request
+    runs-on: ubuntu-24.04
+    outputs:
+      version: ${{ steps.request.outputs.version }}
+      distribution: ${{ steps.request.outputs.distribution }}
+      platforms: ${{ steps.request.outputs.platforms }}
+    steps:
+      - name: Require a GitHub-hosted runner
+        if: runner.environment != 'github-hosted'
+        run: |
+          echo "::error::Release jobs run on GitHub-hosted runners only; this runner reports '${{ runner.environment }}'."
+          exit 1
+
+      - name: Validate inputs
+        id: request
+        shell: bash
+        env:
+          REQUESTED_VERSION: ${{ inputs.version }}
+          REQUESTED_DISTRIBUTION: ${{ inputs.distribution }}
+          REQUESTED_PLATFORMS: ${{ inputs.platforms }}
+        run: |
+          set -euo pipefail
+          if [[ ! "${REQUESTED_VERSION}" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]]; then
+            echo "Invalid version: ${REQUESTED_VERSION}" >&2
+            exit 2
+          fi
+          if [ "${REQUESTED_DISTRIBUTION}" != "harness-any" ]; then
+            echo "Unsupported distribution: ${REQUESTED_DISTRIBUTION}" >&2
+            exit 2
+          fi
+          if [ "${REQUESTED_PLATFORMS}" != "any" ]; then
+            echo "Unsupported platform: ${REQUESTED_PLATFORMS}" >&2
+            exit 2
+          fi
+          echo "version=${REQUESTED_VERSION}" >> "${GITHUB_OUTPUT}"
+          echo "distribution=${REQUESTED_DISTRIBUTION}" >> "${GITHUB_OUTPUT}"
+          echo "platforms=${REQUESTED_PLATFORMS}" >> "${GITHUB_OUTPUT}"
+
+  build:
+    name: Java ${{ needs.validate.outputs.distribution }} (${{ needs.validate.outputs.platforms }})
+    needs: validate
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - name: Require a GitHub-hosted runner
+        if: runner.environment != 'github-hosted'
+        run: |
+          echo "::error::Release jobs run on GitHub-hosted runners only."
+          exit 1
+
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+          cache: maven
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Configure Maven Central mirror (avoid GitHub Actions HTTP 429)
+        shell: bash
+        run: |
+          mkdir -p "${HOME}/.m2"
+          cat <<'EOF' > "${HOME}/.m2/settings.xml"
+          <settings xmlns="http://maven.apache.org/SETTINGS/1.0.0">
+            <mirrors>
+              <mirror>
+                <id>google-maven-central</id>
+                <name>Google Cloud Maven Central Mirror</name>
+                <url>https://maven-central.storage-download.googleapis.com/maven2</url>
+                <mirrorOf>central</mirrorOf>
+              </mirror>
+            </mirrors>
+          </settings>
+          EOF
+
+      - name: Set transient Maven release version
+        shell: bash
+        env:
+          VERSION: ${{ needs.validate.outputs.version }}
+        run: |
+          set -euo pipefail
+          mvn -B -ntp org.codehaus.mojo:versions-maven-plugin:2.18.0:set \
+            -DnewVersion="${VERSION}" \
+            -DprocessAllModules=true \
+            -DgenerateBackupPoms=false
+
+      - name: Build and verify self-contained any-platform archive
+        id: package
+        shell: bash
+        env:
+          VERSION: ${{ needs.validate.outputs.version }}
+          SKIP_TESTS: ${{ inputs.skip_tests }}
+        run: |
+          set -euo pipefail
+          OUTPUT_DIR="${RUNNER_TEMP}/kronicle-java-dist"
+          BUILD_ARGS=(any --version "${VERSION}" --output-dir "${OUTPUT_DIR}")
+          if [ "${SKIP_TESTS}" = "true" ]; then
+            BUILD_ARGS+=(--skip-tests)
+          fi
+          ./build-dist.sh "${BUILD_ARGS[@]}"
+          echo "output_dir=${OUTPUT_DIR}" >> "${GITHUB_OUTPUT}"
+
+      - name: Verify release asset checksums
+        shell: bash
+        env:
+          OUTPUT_DIR: ${{ steps.package.outputs.output_dir }}
+        run: |
+          set -euo pipefail
+          cd "${OUTPUT_DIR}"
+          sha256sum -c *.sha256
+          ls -lh
+
+      - name: Upload portable any-platform release assets
+        uses: actions/upload-artifact@v4
+        with:
+          name: java-harness-any
+          path: ${{ steps.package.outputs.output_dir }}/*
+          if-no-files-found: error
+          retention-days: 7

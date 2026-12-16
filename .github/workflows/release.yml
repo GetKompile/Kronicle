@@ -1,0 +1,188 @@
+name: Release
+
+# Mirrors Krucible, Elthoria & Kompile's release.yml — publishes the self-contained
+# portable any-platform Kronicle Harness distribution to GitHub Releases.
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Release version (without leading v, e.g. 0.1.0)
+        required: true
+        type: string
+      prerelease:
+        description: Mark GitHub Release as a prerelease
+        required: false
+        type: boolean
+        default: false
+      dry_run:
+        description: Build and verify release assets without creating a GitHub Release
+        required: false
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  plan:
+    name: Plan release
+    runs-on: ubuntu-24.04
+    outputs:
+      version: ${{ steps.plan.outputs.version }}
+      tag: ${{ steps.plan.outputs.tag }}
+      prerelease: ${{ steps.plan.outputs.prerelease }}
+      dry_run: ${{ steps.plan.outputs.dry_run }}
+    steps:
+      - name: Require a GitHub-hosted runner
+        if: runner.environment != 'github-hosted'
+        run: |
+          echo "::error::Release jobs run on GitHub-hosted runners only."
+          exit 1
+
+      - name: Resolve release version and tag
+        id: plan
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref_name }}
+          INPUT_VERSION: ${{ inputs.version }}
+          INPUT_PRERELEASE: ${{ inputs.prerelease }}
+          INPUT_DRY_RUN: ${{ inputs.dry_run }}
+        run: |
+          set -euo pipefail
+          if [ "${EVENT_NAME}" = "push" ]; then
+            TAG="${REF_NAME}"
+            VERSION="${TAG#v}"
+            PRERELEASE="false"
+            if [[ "${VERSION}" == *-* ]]; then
+              PRERELEASE="true"
+            fi
+            DRY_RUN="false"
+          else
+            VERSION="${INPUT_VERSION#v}"
+            TAG="v${VERSION}"
+            PRERELEASE="${INPUT_PRERELEASE:-false}"
+            DRY_RUN="${INPUT_DRY_RUN:-false}"
+          fi
+          if [[ ! "${VERSION}" =~ ^[0-9]+\.[0-9]+\.[0-9]+([.-][A-Za-z0-9._-]+)?$ ]]; then
+            echo "Invalid release version: ${VERSION}" >&2
+            exit 2
+          fi
+          echo "version=${VERSION}" >> "${GITHUB_OUTPUT}"
+          echo "tag=${TAG}" >> "${GITHUB_OUTPUT}"
+          echo "prerelease=${PRERELEASE}" >> "${GITHUB_OUTPUT}"
+          echo "dry_run=${DRY_RUN}" >> "${GITHUB_OUTPUT}"
+
+  build-java-any:
+    name: Build any-platform distribution
+    needs: plan
+    uses: ./.github/workflows/build-java-distributions.yml
+    with:
+      version: ${{ needs.plan.outputs.version }}
+      distribution: harness-any
+      platforms: any
+      skip_tests: false
+
+  release:
+    name: Publish GitHub Release
+    needs: [plan, build-java-any]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - name: Require a GitHub-hosted runner
+        if: runner.environment != 'github-hosted'
+        run: |
+          echo "::error::Release jobs run on GitHub-hosted runners only."
+          exit 1
+
+      - name: Check whether tag already exists
+        if: needs.plan.outputs.dry_run != 'true'
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Detect existing tag on this commit
+        id: tag_state
+        if: needs.plan.outputs.dry_run != 'true'
+        shell: bash
+        env:
+          TAG: ${{ needs.plan.outputs.tag }}
+        run: |
+          set -euo pipefail
+          if git rev-parse -q --verify "refs/tags/${TAG}" >/dev/null; then
+            TAG_SHA="$(git rev-list -n 1 "${TAG}")"
+            if [ "${TAG_SHA}" != "${GITHUB_SHA}" ]; then
+              echo "ERROR: tag ${TAG} already points to ${TAG_SHA}, not ${GITHUB_SHA}." >&2
+              exit 1
+            fi
+            echo "tag_exists=true" >> "${GITHUB_OUTPUT}"
+          else
+            echo "tag_exists=false" >> "${GITHUB_OUTPUT}"
+          fi
+
+      - name: Download built release artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+
+      - name: Stage and verify release assets
+        shell: bash
+        run: |
+          set -euo pipefail
+          rm -rf dist
+          mkdir -p dist
+          while IFS= read -r -d '' FILE; do
+            mv "${FILE}" "dist/$(basename "${FILE}")"
+          done < <(find artifacts -type f -print0 | sort -z)
+
+          cd dist
+          shopt -s nullglob
+          CHECKSUMS=(*.sha256)
+          if [ "${#CHECKSUMS[@]}" -eq 0 ]; then
+            echo "ERROR: no checksummed release archives were built." >&2
+            exit 1
+          fi
+          for ASSET in *.zip *.tar.gz *.jar; do
+            if [ ! -f "${ASSET}.sha256" ]; then
+              echo "ERROR: ${ASSET} has no ${ASSET}.sha256" >&2
+              exit 1
+            fi
+          done
+          LIMIT=$((2 * 1024 * 1024 * 1024))
+          for FILE in *; do
+            BYTES="$(stat -c %s "${FILE}")"
+            if [ "${BYTES}" -ge "${LIMIT}" ]; then
+              echo "ERROR: ${FILE} is ${BYTES} bytes; exceeds GitHub 2 GiB cap." >&2
+              exit 1
+            fi
+          done
+          sha256sum -c "${CHECKSUMS[@]}"
+          ls -lh
+
+      - name: Publish release (existing verified tag)
+        if: needs.plan.outputs.dry_run != 'true' && (github.event_name == 'push' || steps.tag_state.outputs.tag_exists == 'true')
+        uses: softprops/action-gh-release@v2
+        with:
+          token: ${{ secrets.RELEASE_TOKEN || github.token }}
+          tag_name: ${{ needs.plan.outputs.tag }}
+          files: dist/*
+          generate_release_notes: true
+          fail_on_unmatched_files: true
+          prerelease: ${{ needs.plan.outputs.prerelease == 'true' }}
+
+      - name: Publish release (new tag from commit)
+        if: needs.plan.outputs.dry_run != 'true' && github.event_name == 'workflow_dispatch' && steps.tag_state.outputs.tag_exists != 'true'
+        uses: softprops/action-gh-release@v2
+        with:
+          token: ${{ secrets.RELEASE_TOKEN || github.token }}
+          tag_name: ${{ needs.plan.outputs.tag }}
+          target_commitish: ${{ github.sha }}
+          files: dist/*
+          generate_release_notes: true
+          fail_on_unmatched_files: true
+          prerelease: ${{ needs.plan.outputs.prerelease == 'true' }}

@@ -24,12 +24,21 @@ REQUIRED = [
     "share/kronicle/config/nd4j-environment-config.json",
 ]
 
+BUNDLED_KOMPILE_REQUIRED = [
+    "runtime/kompile/bin/kompile",
+]
+
 
 def main() -> int:
-    if len(sys.argv) < 2:
-        print("Usage: verify-dist-any.py <zip-path>", file=sys.stderr)
+    args = sys.argv[1:]
+    require_kompile = True
+    if "--no-bundled-kompile" in args:
+        require_kompile = False
+        args = [a for a in args if a != "--no-bundled-kompile"]
+    if not args:
+        print("Usage: verify-dist-any.py <zip-path> [--no-bundled-kompile]", file=sys.stderr)
         return 2
-    zip_path = Path(sys.argv[1])
+    zip_path = Path(args[0])
     if not zip_path.is_file():
         print(f"error: archive not found: {zip_path}", file=sys.stderr)
         return 1
@@ -37,7 +46,8 @@ def main() -> int:
     with zipfile.ZipFile(zip_path) as zf:
         names = set(zf.namelist())
         top = next((n.split("/")[0] for n in names if "/" in n), "")
-        missing = [r for r in REQUIRED if f"{top}/{r}" not in names]
+        required = list(REQUIRED) + (BUNDLED_KOMPILE_REQUIRED if require_kompile else [])
+        missing = [r for r in required if f"{top}/{r}" not in names]
         if missing:
             print(f"error: missing required entries in {zip_path.name}: {missing}", file=sys.stderr)
             return 1
@@ -50,7 +60,8 @@ def main() -> int:
             print(f"error: corrupt entry {bad}", file=sys.stderr)
             return 1
 
-    print(f"verified: {zip_path.name} ({len(names)} entries, all required Kronicle spin assets present)")
+    mode = "self-contained (with bundled Kompile)" if require_kompile else "unbundled Kompile"
+    print(f"verified: {zip_path.name} ({len(names)} entries, {mode})")
     return 0
 
 
