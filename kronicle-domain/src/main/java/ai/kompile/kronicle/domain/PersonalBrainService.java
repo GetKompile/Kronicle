@@ -11,17 +11,25 @@ import com.fasterxml.jackson.databind.SerializationFeature;
 import com.fasterxml.jackson.datatype.jsr310.JavaTimeModule;
 
 import java.io.IOException;
+import java.net.InetAddress;
+import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
+import java.time.Duration;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.time.ZoneOffset;
 import java.util.*;
+import java.util.concurrent.TimeUnit;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 /**
  * Core folder-backed personal brain service for Kronicle.
@@ -46,11 +54,31 @@ public final class PersonalBrainService {
             "some", "very", "only", "each", "other", "such", "does", "did", "how", "why", "who"
     );
 
+    public record UpsertOutcome(String status, BrainEntry entry) { }
+
+    public record AudioTranscription(String text, List<TranscriptSegment> segments, String model, String backend) { }
+
+    public record FetchedWebClip(String title, String content) { }
+
+    public record CrawledSyncResult(int filesScanned, int created, int updated, int unchanged) { }
+
+    @FunctionalInterface
+    public interface AudioTranscriber {
+        AudioTranscription transcribe(Path workspaceRoot, Path audioFile) throws IOException, InterruptedException;
+    }
+
+    @FunctionalInterface
+    public interface UrlFetcher {
+        FetchedWebClip fetch(URI uri) throws IOException, InterruptedException;
+    }
+
     private final Path workspaceRoot;
     private final Path stateFile;
     private final Path markdownRoot;
     private final BrainSearchIndex searchIndex;
     private final ObjectMapper mapper;
+    private final AudioTranscriber audioTranscriber;
+    private final UrlFetcher urlFetcher;
     private BrainState state;
 
     public static final class BrainState {
@@ -61,6 +89,10 @@ public final class PersonalBrainService {
     }
 
     public PersonalBrainService(Path workspaceRoot) throws IOException {
+        this(workspaceRoot, null, null);
+    }
+
+    public PersonalBrainService(Path workspaceRoot, AudioTranscriber audioTranscriber, UrlFetcher urlFetcher) throws IOException {
         this.workspaceRoot = workspaceRoot.toAbsolutePath().normalize();
         Path dataDir = this.workspaceRoot.resolve("data").resolve("kronicle");
         this.stateFile = dataDir.resolve("brain-state.json");
@@ -69,6 +101,8 @@ public final class PersonalBrainService {
                 .registerModule(new JavaTimeModule())
                 .disable(SerializationFeature.WRITE_DATES_AS_TIMESTAMPS)
                 .enable(SerializationFeature.INDENT_OUTPUT);
+        this.audioTranscriber = audioTranscriber != null ? audioTranscriber : this::defaultKompileAudioTranscribe;
+        this.urlFetcher = urlFetcher != null ? urlFetcher : PersonalBrainService::defaultHttpUrlFetch;
         Files.createDirectories(dataDir);
         Files.createDirectories(markdownRoot);
         this.state = loadState();
@@ -228,6 +262,115 @@ public final class PersonalBrainService {
         return updated;
     }
 
+    /**
+     * Idempotently upsert an entry keyed by {@code sourceRef} (used by Obsidian vault sync,
+     * live folder watching, and Kompile crawled-markdown unification). Never duplicates an
+     * already-synced file; preserves entry ID and manual links when content changes.
+     */
+    public synchronized UpsertOutcome upsertBySourceRef(
+            String title,
+            String content,
+            String kind,
+            String status,
+            String trustLevel,
+            List<String> tags,
+            String sourceRef
+    ) throws IOException {
+        if (sourceRef == null || sourceRef.isBlank()) {
+            return new UpsertOutcome("created", captureEntry(title, content, kind, status, trustLevel, tags, "manual", List.of()));
+        }
+        String normSource = sourceRef.trim();
+        Optional<BrainEntry> existingOpt = state.entries.stream()
+                .filter(e -> normSource.equals(e.sourceRef()))
+                .findFirst();
+        if (existingOpt.isEmpty()) {
+            return new UpsertOutcome("created", captureEntry(title, content, kind, status, trustLevel, tags, normSource, List.of()));
+        }
+        BrainEntry prev = existingOpt.get();
+        String normTitle = (title == null || title.isBlank()) ? prev.title() : title.trim();
+        String normContent = content == null ? "" : content.trim();
+        Set<String> allTags = new LinkedHashSet<>();
+        if (tags != null) {
+            for (String t : tags) {
+                if (t != null && !t.isBlank()) allTags.add(t.trim().replaceFirst("^#", "").toLowerCase(Locale.ROOT));
+            }
+        }
+        allTags.addAll(ObsidianBrainBridge.extractTags(normContent));
+        List<String> tagList = List.copyOf(allTags);
+        if (normTitle.equals(prev.title()) && normContent.equals(prev.content()) && tagList.equals(prev.tags())) {
+            return new UpsertOutcome("unchanged", prev);
+        }
+
+        List<String> wikilinks = ObsidianBrainBridge.extractWikilinks(normContent);
+        List<String> people = extractMatches(MENTION_PERSON, normContent);
+        List<String> projects = extractMatches(PROJECT_TAG, normContent);
+        List<String> topics = deriveTopics(allTags, wikilinks);
+        Instant now = Instant.now();
+        String effectiveTrust = trustLevel != null && !trustLevel.isBlank() ? trustLevel : prev.effectiveTrustLevel();
+
+        Path mdPath = workspaceRoot.resolve(prev.markdownPath());
+        Files.createDirectories(mdPath.getParent());
+        Files.writeString(mdPath, renderMarkdown(prev.id(), prev.kind(), prev.status(), effectiveTrust,
+                normTitle, normContent, prev.createdAt(), tagList, normSource, prev.transcriptSegments()), StandardCharsets.UTF_8);
+
+        BrainEntry updated = new BrainEntry(
+                prev.id(), prev.kind(), normTitle, normContent, prev.status(), effectiveTrust,
+                prev.markdownPath(), normSource, prev.createdAt(), now, tagList, wikilinks,
+                people, topics, projects, prev.transcriptSegments()
+        );
+        replaceEntry(updated);
+        autoLinkWikilinks(updated);
+        searchIndex.upsert(updated);
+        saveState();
+        return new UpsertOutcome("updated", updated);
+    }
+
+    /**
+     * Unify Kompile-crawled / synced Markdown (Gmail, Notion, Google Drive, Slack, Discord, PDFs)
+     * from {@code <workspace>/data/markdown/} into Kronicle's SQLite FTS5 & graph brain so
+     * {@code ask_personal_brain} searches one local brain across all sources.
+     */
+    public synchronized CrawledSyncResult syncCrawledMarkdown() throws IOException {
+        Path crawledRoot = workspaceRoot.resolve("data").resolve("markdown");
+        if (!Files.isDirectory(crawledRoot)) {
+            return new CrawledSyncResult(0, 0, 0, 0);
+        }
+        List<Path> files = new ArrayList<>();
+        try (Stream<Path> walk = Files.walk(crawledRoot, 6)) {
+            walk.filter(Files::isRegularFile)
+                    .filter(p -> p.getFileName().toString().toLowerCase(Locale.ROOT).endsWith(".md"))
+                    .filter(p -> {
+                        String rel = crawledRoot.relativize(p).toString().replace('\\', '/');
+                        // Skip Kronicle's own notes to prevent self-ingestion loops.
+                        return !rel.startsWith("kronicle/") && !rel.contains("/kronicle/");
+                    })
+                    .sorted()
+                    .limit(500)
+                    .forEach(files::add);
+        }
+        int created = 0;
+        int updated = 0;
+        int unchanged = 0;
+        for (Path md : files) {
+            String raw = Files.readString(md, StandardCharsets.UTF_8);
+            if (raw.isBlank()) continue;
+            String rel = crawledRoot.relativize(md).toString().replace('\\', '/');
+            String title = md.getFileName().toString().replaceFirst("\\.[^.]+$", "");
+            List<String> tags = new ArrayList<>();
+            tags.add("synced");
+            int slash = rel.indexOf('/');
+            if (slash > 0) tags.add(rel.substring(0, slash).toLowerCase(Locale.ROOT));
+            UpsertOutcome outcome = upsertBySourceRef(
+                    title, raw, "document", "filed", TRUST_SYNCED, tags, "kompile-crawl:" + rel);
+            switch (outcome.status()) {
+                case "created" -> created++;
+                case "updated" -> updated++;
+                default -> unchanged++;
+            }
+        }
+        return new CrawledSyncResult(files.size(), created, updated, unchanged);
+    }
+
     public synchronized BrainEntry transcribeAudioEntry(
             String title,
             String audioPath,
@@ -235,49 +378,261 @@ public final class PersonalBrainService {
             List<TranscriptSegment> segments,
             List<String> tags
     ) throws IOException {
-        if ((transcriptText == null || transcriptText.isBlank()) && (segments == null || segments.isEmpty())) {
-            throw new IllegalArgumentException("Provide transcriptText or segments (or run kompile dictation / kompile-loader-audio with Whisper first)");
+        String resolvedText = transcriptText;
+        List<TranscriptSegment> resolvedSegments = segments == null ? List.of() : segments;
+
+        if ((resolvedText == null || resolvedText.isBlank()) && resolvedSegments.isEmpty()) {
+            if (audioPath != null && !audioPath.isBlank()) {
+                Path candidate = Path.of(audioPath.trim());
+                if (!candidate.isAbsolute()) {
+                    candidate = workspaceRoot.resolve(candidate).normalize();
+                }
+                if (Files.isRegularFile(candidate)) {
+                    try {
+                        AudioTranscription transcription = audioTranscriber.transcribe(workspaceRoot, candidate);
+                        if (transcription != null) {
+                            resolvedText = transcription.text();
+                            if (transcription.segments() != null && !transcription.segments().isEmpty()) {
+                                resolvedSegments = transcription.segments();
+                            }
+                        }
+                    } catch (InterruptedException e) {
+                        Thread.currentThread().interrupt();
+                        throw new IOException("Audio transcription interrupted", e);
+                    }
+                }
+            }
         }
-        String body = (transcriptText != null && !transcriptText.isBlank())
-                ? transcriptText.trim()
-                : segments.stream().map(TranscriptSegment::text).collect(Collectors.joining(" "));
+
+        if ((resolvedText == null || resolvedText.isBlank()) && resolvedSegments.isEmpty()) {
+            throw new IllegalArgumentException(
+                    "No transcript available. Provide transcriptText/segments or an existing local audioPath "
+                            + "with 'kronicle models install --slot speech' / KOMPILE_STT_COMMAND configured.");
+        }
+        String body = (resolvedText != null && !resolvedText.isBlank())
+                ? resolvedText.trim()
+                : resolvedSegments.stream().map(TranscriptSegment::text).collect(Collectors.joining(" "));
         List<String> mergedTags = new ArrayList<>();
         mergedTags.add("voice-memo");
         if (tags != null) mergedTags.addAll(tags);
         String source = (audioPath == null || audioPath.isBlank()) ? "whisper:recording" : audioPath.trim();
-        return captureEntry(title, body, "voice", "inbox", TRUST_AUTHOR, mergedTags, source, segments == null ? List.of() : segments);
+        return captureEntry(title, body, "voice", "inbox", TRUST_AUTHOR, mergedTags, source, resolvedSegments);
     }
 
     public synchronized BrainEntry clipSource(String title, String urlOrSource, String excerpt, String commentary, List<String> tags) throws IOException {
-        if (excerpt == null || excerpt.isBlank()) {
-            throw new IllegalArgumentException("excerpt is required");
+        String resolvedExcerpt = excerpt;
+        String resolvedTitle = title;
+        if ((resolvedExcerpt == null || resolvedExcerpt.isBlank())
+                && urlOrSource != null
+                && (urlOrSource.trim().startsWith("http://") || urlOrSource.trim().startsWith("https://"))) {
+            try {
+                URI uri = URI.create(urlOrSource.trim());
+                FetchedWebClip fetched = urlFetcher.fetch(uri);
+                if (fetched != null) {
+                    resolvedExcerpt = fetched.content();
+                    if ((resolvedTitle == null || resolvedTitle.isBlank()) && fetched.title() != null && !fetched.title().isBlank()) {
+                        resolvedTitle = fetched.title();
+                    }
+                }
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                throw new IOException("URL fetch interrupted", e);
+            } catch (IllegalArgumentException e) {
+                throw new IllegalArgumentException("Invalid or disallowed URL for clip_source: " + e.getMessage(), e);
+            }
+        }
+        if (resolvedExcerpt == null || resolvedExcerpt.isBlank()) {
+            throw new IllegalArgumentException("excerpt or a fetchable http(s) urlOrSource is required");
         }
         StringBuilder sb = new StringBuilder();
         if (urlOrSource != null && !urlOrSource.isBlank()) {
             sb.append("Source: ").append(urlOrSource.trim()).append("\n\n");
         }
-        sb.append("> ").append(excerpt.trim().replace("\n", "\n> "));
+        sb.append("> ").append(resolvedExcerpt.trim().replace("\n", "\n> "));
         if (commentary != null && !commentary.isBlank()) {
             sb.append("\n\n").append(commentary.trim());
         }
         List<String> mergedTags = new ArrayList<>();
         mergedTags.add("clip");
         if (tags != null) mergedTags.addAll(tags);
-        return captureEntry(title, sb.toString(), "clip", "inbox", TRUST_EXTERNAL_CLIP, mergedTags, urlOrSource, List.of());
+        return captureEntry(resolvedTitle, sb.toString(), "clip", "inbox", TRUST_EXTERNAL_CLIP, mergedTags, urlOrSource, List.of());
     }
 
     public synchronized BrainEntry captureVisualNote(String title, String imageOrPdfPath, String extractedText, String visionModel, List<String> tags) throws IOException {
-        if (extractedText == null || extractedText.isBlank()) {
-            throw new IllegalArgumentException("extractedText is required (extracted via your configured Vision/OCR model slot)");
+        String resolvedText = extractedText;
+        String modelLabel = (visionModel == null || visionModel.isBlank())
+                ? SpinProfileCatalog.loadProfile(workspaceRoot).activeVisionOcrModel()
+                : visionModel.trim();
+        if ((resolvedText == null || resolvedText.isBlank()) && imageOrPdfPath != null && !imageOrPdfPath.isBlank()) {
+            Path candidate = Path.of(imageOrPdfPath.trim());
+            if (!candidate.isAbsolute()) {
+                candidate = workspaceRoot.resolve(candidate).normalize();
+            }
+            if (!Files.isRegularFile(candidate)) {
+                throw new IllegalArgumentException("Visual note source file not found: " + candidate);
+            }
+            if ("active-multimodal-chat".equalsIgnoreCase(modelLabel)) {
+                throw new IllegalArgumentException(
+                        "Vision/OCR slot is set to 'active-multimodal-chat': inspect " + candidate
+                                + " with your active multimodal model and pass extractedText, or switch slots via "
+                                + "'kronicle models select visionOcr ds4sd/SmolDocling-256M-preview && kronicle models install --slot visionOcr'.");
+            }
+            // Copy into data/input_documents/kronicle/visuals/ and stage reference for local OCR crawl.
+            Path visualsDir = markdownRoot.resolve("visuals");
+            Files.createDirectories(visualsDir);
+            Path copied = visualsDir.resolve(candidate.getFileName());
+            if (!copied.equals(candidate)) {
+                Files.copy(candidate, copied, StandardCopyOption.REPLACE_EXISTING);
+            }
+            resolvedText = "Visual document staged for local OCR (" + modelLabel + "): " + candidate.getFileName()
+                    + "\nRun `kronicle crawl` to run VLM/OCR extraction into your unified graph.";
         }
-        String modelLabel = (visionModel == null || visionModel.isBlank()) ? "configured-vision-ocr" : visionModel.trim();
+        if (resolvedText == null || resolvedText.isBlank()) {
+            throw new IllegalArgumentException("extractedText or an existing local imageOrPdfPath is required");
+        }
         String source = (imageOrPdfPath == null || imageOrPdfPath.isBlank())
                 ? "vision:" + modelLabel
                 : imageOrPdfPath.trim() + " (vision:" + modelLabel + ")";
         List<String> mergedTags = new ArrayList<>();
         mergedTags.add("visual-note");
         if (tags != null) mergedTags.addAll(tags);
-        return captureEntry(title, extractedText, "document", "inbox", TRUST_AUTHOR, mergedTags, source, List.of());
+        return captureEntry(title, resolvedText, "document", "inbox", TRUST_AUTHOR, mergedTags, source, List.of());
+    }
+
+    private AudioTranscription defaultKompileAudioTranscribe(Path workspace, Path audioFile)
+            throws IOException, InterruptedException {
+        Path kompileBin = resolveKompileBinary();
+        if (kompileBin == null) {
+            throw new IOException("Kompile runtime not found. Install Kompile or set KOMPILE_INSTALL_DIR to auto-transcribe audio.");
+        }
+        Process proc = new ProcessBuilder(
+                kompileBin.toString(), "audio", "transcribe",
+                "--workspace", workspace.toString(),
+                "--json",
+                audioFile.toAbsolutePath().normalize().toString())
+                .redirectErrorStream(false)
+                .start();
+        try {
+            boolean done = proc.waitFor(300, TimeUnit.SECONDS);
+            if (!done) {
+                proc.destroyForcibly();
+                throw new IOException("Audio transcription timed out after 300s");
+            }
+            String stdout = new String(proc.getInputStream().readAllBytes(), StandardCharsets.UTF_8).trim();
+            String stderr = new String(proc.getErrorStream().readAllBytes(), StandardCharsets.UTF_8).trim();
+            if (proc.exitValue() != 0 || stdout.isBlank()) {
+                throw new IOException("kompile audio transcribe failed: " + (stderr.isBlank() ? stdout : stderr));
+            }
+            var node = mapper.readTree(stdout);
+            if (!node.path("ok").asBoolean(false)) {
+                throw new IOException(node.path("error").asText("Audio transcription failed"));
+            }
+            List<TranscriptSegment> segs = new ArrayList<>();
+            if (node.path("segments").isArray()) {
+                for (var s : node.path("segments")) {
+                    String txt = s.path("text").asText("").trim();
+                    if (!txt.isEmpty()) {
+                        segs.add(new TranscriptSegment(
+                                s.path("startSeconds").asDouble(0.0),
+                                s.path("endSeconds").asDouble(0.0),
+                                txt));
+                    }
+                }
+            }
+            return new AudioTranscription(
+                    node.path("text").asText(""),
+                    List.copyOf(segs),
+                    node.path("model").asText(null),
+                    node.path("backend").asText(null));
+        } finally {
+            if (proc.isAlive()) proc.destroyForcibly();
+        }
+    }
+
+    private static Path resolveKompileBinary() {
+        List<String> candidates = new ArrayList<>();
+        String installDir = System.getenv("KOMPILE_INSTALL_DIR");
+        if (installDir != null && !installDir.isBlank()) candidates.add(installDir + "/bin/kompile");
+        String distHome = System.getenv("KRONICLE_DIST_HOME");
+        if (distHome != null && !distHome.isBlank()) candidates.add(distHome + "/runtime/kompile/bin/kompile");
+        String home = System.getProperty("user.home", "");
+        if (!home.isBlank()) candidates.add(home + "/.kompile/bin/kompile");
+        for (String c : candidates) {
+            Path p = Path.of(c);
+            if (Files.isExecutable(p)) return p;
+        }
+        return null;
+    }
+
+    static FetchedWebClip defaultHttpUrlFetch(URI uri) throws IOException, InterruptedException {
+        if (uri == null || uri.getHost() == null || uri.getHost().isBlank()) {
+            throw new IllegalArgumentException("URL host is required");
+        }
+        String scheme = uri.getScheme() == null ? "" : uri.getScheme().toLowerCase(Locale.ROOT);
+        if (!"http".equals(scheme) && !"https".equals(scheme)) {
+            throw new IllegalArgumentException("Only http/https URLs are supported");
+        }
+        // SSRF guard: reject loopback, link-local, and private RFC1918 addresses.
+        InetAddress addr = InetAddress.getByName(uri.getHost());
+        if (addr.isLoopbackAddress() || addr.isLinkLocalAddress() || addr.isSiteLocalAddress()
+                || addr.isAnyLocalAddress() || addr.isMulticastAddress()) {
+            throw new IllegalArgumentException("Refusing to fetch private or loopback address: " + uri.getHost());
+        }
+        HttpClient client = HttpClient.newBuilder()
+                .connectTimeout(Duration.ofSeconds(10))
+                .followRedirects(HttpClient.Redirect.NORMAL)
+                .build();
+        HttpRequest req = HttpRequest.newBuilder(uri)
+                .timeout(Duration.ofSeconds(15))
+                .header("User-Agent", "Kronicle/0.1 (+https://getkompile.github.io/kompile/kronicle/)")
+                .GET()
+                .build();
+        HttpResponse<byte[]> resp = client.send(req, HttpResponse.BodyHandlers.ofByteArray());
+        if (resp.statusCode() < 200 || resp.statusCode() >= 300) {
+            throw new IOException("HTTP " + resp.statusCode() + " fetching " + uri);
+        }
+        byte[] raw = resp.body();
+        int maxBytes = 512 * 1024;
+        String html = new String(raw, 0, Math.min(raw.length, maxBytes), StandardCharsets.UTF_8);
+        String pageTitle = extractHtmlTitle(html);
+        String text = stripHtmlToText(html);
+        if (text.length() > 12_000) {
+            text = text.substring(0, 12_000) + "\n\n[truncated]";
+        }
+        return new FetchedWebClip(pageTitle, text);
+    }
+
+    static String extractHtmlTitle(String html) {
+        if (html == null) return null;
+        Matcher m = Pattern.compile("(?is)<title[^>]*>(.*?)</title>").matcher(html);
+        if (m.find()) {
+            String t = decodeHtmlEntities(m.group(1)).replaceAll("\\s+", " ").trim();
+            return t.isEmpty() ? null : t;
+        }
+        return null;
+    }
+
+    static String stripHtmlToText(String html) {
+        if (html == null) return "";
+        String cleaned = html
+                .replaceAll("(?is)<(script|style|noscript|svg)[^>]*>.*?</\\1>", " ")
+                .replaceAll("(?is)<(br|p|div|li|h[1-6]|tr)[^>]*>", "\n")
+                .replaceAll("(?is)<[^>]+>", " ");
+        cleaned = decodeHtmlEntities(cleaned)
+                .replaceAll("[ \\t\\x0B\\f\\r]+", " ")
+                .replaceAll("\\n\\s*\\n+", "\n\n")
+                .trim();
+        return cleaned;
+    }
+
+    private static String decodeHtmlEntities(String text) {
+        return text
+                .replace("&amp;", "&")
+                .replace("&lt;", "<")
+                .replace("&gt;", ">")
+                .replace("&quot;", "\"")
+                .replace("&#39;", "'")
+                .replace("&nbsp;", " ");
     }
 
     /**

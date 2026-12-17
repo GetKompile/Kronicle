@@ -174,4 +174,75 @@ class PersonalBrainServiceTest {
         assertTrue(answer.graphPaths().stream().anyMatch(p -> p.contains("Kamo River Roasters") && p.contains("Demachiyanagi Brewing Notes")),
                 "graphPaths should include the 2-hop relation-first trail");
     }
+
+    @Test
+    void idempotentObsidianUpsertUnifiedCrawlSyncAutoTranscribeAndUrlClip(@TempDir Path tmp) throws Exception {
+        Path audioFile = tmp.resolve("voice-note.wav");
+        Files.write(audioFile, new byte[64]);
+
+        PersonalBrainService brain = new PersonalBrainService(
+                tmp,
+                (ws, audio) -> new PersonalBrainService.AudioTranscription(
+                        "Discussed Tokyo itinerary with @Hana.",
+                        List.of(new TranscriptSegment(0.0, 4.2, "Discussed Tokyo itinerary with @Hana.")),
+                        "openai/whisper-base",
+                        "kompile-audio"),
+                uri -> new PersonalBrainService.FetchedWebClip(
+                        "Local-First Software Essay",
+                        "Local-first software keeps your data on your own device."));
+
+        // 1. Auto-transcription works from audioPath alone without pre-supplied transcriptText
+        BrainEntry voice = brain.transcribeAudioEntry("Tokyo Voice Memo", audioFile.toString(), null, null, List.of("travel"));
+        assertEquals("voice", voice.kind());
+        assertEquals(1, voice.transcriptSegments().size());
+        assertTrue(voice.content().contains("Tokyo itinerary"));
+
+        // 2. Live URL clip works from urlOrSource alone; SSRF guard blocks loopback when using default fetcher
+        BrainEntry clip = brain.clipSource(null, "https://example.org/local-first", null, "Key philosophy.", List.of("reading"));
+        assertEquals("Local-First Software Essay", clip.title());
+        assertEquals(BrainModels.TRUST_EXTERNAL_CLIP, clip.effectiveTrustLevel());
+        assertTrue(clip.content().contains("Local-first software keeps your data"));
+        assertThrows(IllegalArgumentException.class,
+                () -> PersonalBrainService.defaultHttpUrlFetch(java.net.URI.create("http://127.0.0.1:8080/secret")));
+
+        // 3. Idempotent Obsidian vault upsert never duplicates on re-sync and updates modified files in place
+        Path vault = tmp.resolve("obsidian-vault");
+        Files.createDirectories(vault);
+        Path noteFile = vault.resolve("Research.md");
+        Files.writeString(noteFile, "# Research\nInitial draft #graph");
+        var first = ObsidianBrainBridge.importVaultMarkdown(brain, vault, 20);
+        assertEquals(1, first.entriesCreated());
+        assertEquals(0, first.entriesUpdated());
+        String originalId = first.importedEntryIds().get(0);
+
+        var second = ObsidianBrainBridge.importVaultMarkdown(brain, vault, 20);
+        assertEquals(0, second.entriesCreated());
+        assertEquals(0, second.entriesUpdated());
+        assertEquals(1, second.entriesUnchanged());
+
+        Files.writeString(noteFile, "# Research\nUpdated draft with #sqlite insights");
+        var third = ObsidianBrainBridge.importVaultMarkdown(brain, vault, 20);
+        assertEquals(0, third.entriesCreated());
+        assertEquals(1, third.entriesUpdated());
+        assertEquals(originalId, third.importedEntryIds().get(0));
+
+        // 4. Unified crawled Markdown ingestion brings synced Gmail/Notion docs into askPersonalBrain
+        Path gmailDir = tmp.resolve("data/markdown/gmail");
+        Files.createDirectories(gmailDir);
+        Files.writeString(gmailDir.resolve("flight-confirmation.md"),
+                "Confirmation code XK992 for Haneda arrival on November 12.");
+        var crawled = brain.syncCrawledMarkdown();
+        assertEquals(1, crawled.created());
+        BrainAnswer found = brain.askPersonalBrain("Haneda XK992", 5);
+        assertEquals("GROUNDED", found.status());
+        assertTrue(found.citations().stream().anyMatch(c -> c.title().equals("flight-confirmation")
+                && BrainModels.TRUST_SYNCED.equals(c.trustLevel())));
+
+        // 5. VaultWatchService persists watched folders cleanly
+        try (VaultWatchService watch = new VaultWatchService(brain)) {
+            List<String> watched = watch.addWatchedFolder(vault);
+            assertEquals(1, watched.size());
+            assertTrue(Files.isRegularFile(tmp.resolve("config/watch-folders.json")));
+        }
+    }
 }

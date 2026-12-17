@@ -50,9 +50,40 @@ export interface ModelPreset {
   runtime: string;
   enabledByDefault: boolean;
   flexibleSlot: boolean;
-  dimensions: number;
+  dimensions: number | null;
   footprint: string;
   notes: string;
+}
+
+export interface ModelSlotStatus {
+  slot: string;
+  selected: string;
+  state: string;
+}
+
+export interface ModelsStatusSnapshot {
+  slots: ModelSlotStatus[];
+  installHint: string;
+}
+
+export interface SearchCitation {
+  entryId: string;
+  title: string;
+  kind: string;
+  trustLevel: string;
+  superseded: boolean;
+  markdownPath: string;
+  timestampLabel: string;
+  excerpt: string;
+}
+
+export interface BrainSearchAnswer {
+  question: string;
+  status: string;
+  summary: string;
+  citations: SearchCitation[];
+  graphPaths?: string[];
+  trustNotice?: string | null;
 }
 
 export interface SpinProfileSnapshot {
@@ -137,6 +168,28 @@ export class KronicleBrainClient {
 
   getProfile(): Promise<SpinProfileSnapshot> {
     return this.request<SpinProfileSnapshot>('/api/kronicle/profile');
+  }
+
+  getModelsStatus(): Promise<ModelsStatusSnapshot> {
+    return this.request<ModelsStatusSnapshot>('/api/kronicle/models/status');
+  }
+
+  searchBrain(query: string, limit = 6): Promise<BrainSearchAnswer> {
+    return this.request<BrainSearchAnswer>(`/api/kronicle/search?q=${encodeURIComponent(query)}&limit=${limit}`);
+  }
+
+  clipUrl(urlOrSource: string, commentary?: string): Promise<unknown> {
+    return this.request('/api/kronicle/clip', {
+      method: 'POST',
+      body: JSON.stringify({ urlOrSource, commentary })
+    });
+  }
+
+  syncBrain(vaultDir?: string): Promise<unknown> {
+    return this.request('/api/kronicle/sync', {
+      method: 'POST',
+      body: JSON.stringify(vaultDir ? { vaultDir } : {})
+    });
   }
 
   selectModelSlot(slot: string, modelId: string): Promise<SpinProfileSnapshot> {

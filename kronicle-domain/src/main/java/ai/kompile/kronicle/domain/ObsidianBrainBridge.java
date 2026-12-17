@@ -28,6 +28,9 @@ public final class ObsidianBrainBridge {
             String vaultDir,
             int filesScanned,
             int entriesImported,
+            int entriesCreated,
+            int entriesUpdated,
+            int entriesUnchanged,
             List<String> importedEntryIds
     ) {}
 
@@ -53,16 +56,50 @@ public final class ObsidianBrainBridge {
         }
 
         List<String> importedIds = new ArrayList<>();
+        int created = 0;
+        int updated = 0;
+        int unchanged = 0;
         for (Path md : mdFiles) {
-            String raw = Files.readString(md, StandardCharsets.UTF_8);
-            String title = stripExtension(md.getFileName().toString());
-            String body = stripFrontmatter(raw);
-            List<String> tags = extractTags(raw);
-            String rel = vaultDir.relativize(md).toString().replace('\\', '/');
-            BrainEntry entry = brain.captureNote(title, body, "note", "filed", tags, "obsidian:" + rel);
-            importedIds.add(entry.id());
+            PersonalBrainService.UpsertOutcome outcome = upsertSingleMarkdownFile(brain, vaultDir, md);
+            if (outcome == null) continue;
+            switch (outcome.status()) {
+                case "created" -> {
+                    created++;
+                    importedIds.add(outcome.entry().id());
+                }
+                case "updated" -> {
+                    updated++;
+                    importedIds.add(outcome.entry().id());
+                }
+                default -> unchanged++;
+            }
         }
-        return new VaultImportResult(vaultDir.toAbsolutePath().normalize().toString(), mdFiles.size(), importedIds.size(), importedIds);
+        return new VaultImportResult(
+                vaultDir.toAbsolutePath().normalize().toString(),
+                mdFiles.size(),
+                created + updated,
+                created,
+                updated,
+                unchanged,
+                importedIds);
+    }
+
+    /** Idempotently upsert a single Markdown file from a vault (used by batch import and VaultWatchService). */
+    public static PersonalBrainService.UpsertOutcome upsertSingleMarkdownFile(
+            PersonalBrainService brain, Path vaultDir, Path mdFile) throws IOException {
+        if (mdFile == null || !Files.isRegularFile(mdFile)) return null;
+        String raw = Files.readString(mdFile, StandardCharsets.UTF_8);
+        if (raw.isBlank()) return null;
+        String title = stripExtension(mdFile.getFileName().toString());
+        String body = stripFrontmatter(raw);
+        if (body.isBlank()) body = raw.trim();
+        List<String> tags = extractTags(raw);
+        Path normVault = vaultDir.toAbsolutePath().normalize();
+        Path normFile = mdFile.toAbsolutePath().normalize();
+        String rel = normFile.startsWith(normVault)
+                ? normVault.relativize(normFile).toString().replace('\\', '/')
+                : normFile.getFileName().toString();
+        return brain.upsertBySourceRef(title, body, "note", "filed", BrainModels.TRUST_SYNCED, tags, "obsidian:" + rel);
     }
 
     public static VaultExportResult exportEntryToVault(BrainEntry entry, Path vaultDir) throws IOException {

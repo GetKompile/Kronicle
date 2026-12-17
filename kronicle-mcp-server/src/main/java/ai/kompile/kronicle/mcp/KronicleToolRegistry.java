@@ -6,6 +6,7 @@ import ai.kompile.kronicle.domain.PersonalBrainService;
 import ai.kompile.kronicle.domain.PersonalIntegrationCatalog;
 import ai.kompile.kronicle.domain.SpinProfileCatalog;
 import ai.kompile.kronicle.domain.StarterNotebooks;
+import ai.kompile.kronicle.domain.VaultWatchService;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.SerializationFeature;
@@ -26,6 +27,7 @@ import java.util.function.Supplier;
 public final class KronicleToolRegistry {
     private final PersonalBrainService brain;
     private final Supplier<Map<String, Object>> connectionSupplier;
+    private final VaultWatchService watchService;
     private final ObjectMapper mapper;
     private final List<ToolDef> tools = new ArrayList<>();
 
@@ -37,8 +39,16 @@ public final class KronicleToolRegistry {
     }
 
     public KronicleToolRegistry(PersonalBrainService brain, Supplier<Map<String, Object>> connectionSupplier) {
+        this(brain, connectionSupplier, null);
+    }
+
+    public KronicleToolRegistry(
+            PersonalBrainService brain,
+            Supplier<Map<String, Object>> connectionSupplier,
+            VaultWatchService watchService) {
         this.brain = brain;
         this.connectionSupplier = connectionSupplier;
+        this.watchService = watchService;
         this.mapper = new ObjectMapper()
                 .registerModule(new JavaTimeModule())
                 .disable(SerializationFeature.WRITE_DATES_AS_TIMESTAMPS);
@@ -181,18 +191,18 @@ public final class KronicleToolRegistry {
                         readStringList(args.get("tags"))));
 
         register("clip_source",
-                "Clip a quote, article excerpt, or bookmark with source attribution and optional personal commentary.",
+                "Clip a quote, article excerpt, or fetch a public http(s) URL directly with source attribution and optional personal commentary.",
                 schema(Map.of(
-                        "title", prop("string", "Clip title"),
-                        "urlOrSource", prop("string", "URL, book title, or source reference"),
-                        "excerpt", prop("string", "Quoted passage or clipped content"),
+                        "title", prop("string", "Clip title (auto-extracted from page title when fetching a URL)"),
+                        "urlOrSource", prop("string", "Public http(s) URL, book title, or source reference"),
+                        "excerpt", prop("string", "Quoted passage or clipped content (optional when urlOrSource is an http(s) URL)"),
                         "commentary", prop("string", "Optional personal reflection"),
                         "tags", arrayProp("string", "Optional soft tags")
-                ), List.of("excerpt")),
+                ), List.of()),
                 args -> brain.clipSource(
                         args.path("title").asText(null),
                         args.path("urlOrSource").asText(null),
-                        args.path("excerpt").asText(""),
+                        args.path("excerpt").asText(null),
                         args.path("commentary").asText(null),
                         readStringList(args.get("tags"))));
 
@@ -201,14 +211,14 @@ public final class KronicleToolRegistry {
                 schema(Map.of(
                         "title", prop("string", "Title for the visual note"),
                         "imageOrPdfPath", prop("string", "Source image or scanned PDF path"),
-                        "extractedText", prop("string", "OCR / vision-extracted text"),
-                        "visionModel", prop("string", "Vision/OCR model used (e.g. smoldocling-256m, florence-2-base, active-multimodal-chat)"),
+                        "extractedText", prop("string", "OCR / vision-extracted text (optional if a local Vision/OCR model slot is configured)"),
+                        "visionModel", prop("string", "Optional Vision/OCR model override"),
                         "tags", arrayProp("string", "Optional soft tags")
-                ), List.of("extractedText")),
+                ), List.of()),
                 args -> brain.captureVisualNote(
                         args.path("title").asText(null),
                         args.path("imageOrPdfPath").asText(null),
-                        args.path("extractedText").asText(""),
+                        args.path("extractedText").asText(null),
                         args.path("visionModel").asText(null),
                         readStringList(args.get("tags"))));
 
@@ -334,21 +344,39 @@ public final class KronicleToolRegistry {
                 args -> brain.knowledgeWorkspaceInfo());
 
         register("sync_brain_source",
-                "Build a zero-secret dry-run or apply sync plan for Obsidian, Notion, Google, Email, Slack, Discord, or local Markdown folders (or import a local Obsidian vault directory directly).",
+                "Idempotently import/watch a local Obsidian/Markdown vault, unify Kompile-crawled Markdown (Gmail/Notion/Drive/PDFs) into Kronicle's brain, or build a zero-secret sync plan for connected apps.",
                 schema(Map.of(
-                        "integrationId", prop("string", "obsidian | notion | google | email | slack | discord | web-and-markdown"),
+                        "integrationId", prop("string", "obsidian | notion | google | email | slack | discord | web-and-markdown | crawled"),
                         "sourceRef", prop("string", "Optional source locator or local Obsidian vault path"),
                         "dryRun", prop("boolean", "Preview without writing (default: true)"),
-                        "maxItems", prop("integer", "Max items to sync (default: 25)"),
-                        "importLocalVaultPath", prop("string", "Optional local Obsidian vault directory to import immediately")
+                        "maxItems", prop("integer", "Max items to sync (default: 50)"),
+                        "importLocalVaultPath", prop("string", "Optional local Obsidian/Markdown folder to upsert immediately"),
+                        "watch", prop("boolean", "When true with importLocalVaultPath, register the folder for live file watching"),
+                        "syncCrawledMarkdown", prop("boolean", "When true (or integrationId=crawled), unify data/markdown/* into the personal brain")
                 ), List.of("integrationId")),
                 args -> {
+                    String integrationId = args.path("integrationId").asText("");
                     String localVault = args.path("importLocalVaultPath").asText("");
+                    if ("crawled".equalsIgnoreCase(integrationId) || args.path("syncCrawledMarkdown").asBoolean(false)) {
+                        var crawled = brain.syncCrawledMarkdown();
+                        if (localVault.isBlank()) {
+                            return Map.of("crawledSync", crawled);
+                        }
+                    }
                     if (!localVault.isBlank()) {
-                        return ObsidianBrainBridge.importVaultMarkdown(brain, Path.of(localVault), args.path("maxItems").asInt(50));
+                        Path vaultPath = Path.of(localVault);
+                        var imported = ObsidianBrainBridge.importVaultMarkdown(brain, vaultPath, args.path("maxItems").asInt(50));
+                        var crawled = brain.syncCrawledMarkdown();
+                        Map<String, Object> out = new LinkedHashMap<>();
+                        out.put("vaultSync", imported);
+                        out.put("crawledSync", crawled);
+                        if (args.path("watch").asBoolean(false) && watchService != null) {
+                            out.put("watchedFolders", watchService.addWatchedFolder(vaultPath));
+                        }
+                        return out;
                     }
                     return PersonalIntegrationCatalog.buildSyncPlan(
-                            args.path("integrationId").asText(""),
+                            integrationId,
                             args.path("sourceRef").asText(null),
                             args.path("dryRun").asBoolean(true),
                             args.path("maxItems").asInt(25));

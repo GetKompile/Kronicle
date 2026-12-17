@@ -1,5 +1,6 @@
 package ai.kompile.kronicle.mcp;
 
+import ai.kompile.kronicle.domain.ObsidianBrainBridge;
 import ai.kompile.kronicle.domain.PersonalBrainService;
 import ai.kompile.kronicle.domain.PersonalIntegrationCatalog;
 import ai.kompile.kronicle.domain.SpinProfileCatalog;
@@ -12,7 +13,11 @@ import com.sun.net.httpserver.HttpServer;
 import java.io.IOException;
 import java.io.OutputStream;
 import java.net.InetSocketAddress;
+import java.net.URLDecoder;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -21,13 +26,14 @@ import java.util.concurrent.Executors;
 
 /**
  * Localhost-only HTTP domain API serving declarative routes declared in product-chat-policy.json
- * for the zero-Angular Kronicle web Personal Brain panels.
+ * for the zero-Angular Kronicle web Personal Brain panels and desktop Obsidian plugin.
  */
 public final class KronicleHttpApiServer implements AutoCloseable {
     private final PersonalBrainService brain;
     private final ObjectMapper mapper;
     private final String runtimeId;
     private final HttpServer server;
+    private final Path connectionFile;
 
     public KronicleHttpApiServer(PersonalBrainService brain, ObjectMapper mapper, String runtimeId, int port) throws IOException {
         this.brain = brain;
@@ -37,6 +43,33 @@ public final class KronicleHttpApiServer implements AutoCloseable {
         this.server.setExecutor(Executors.newFixedThreadPool(4));
         this.server.createContext("/api/kronicle/", this::handleRequest);
         this.server.start();
+        this.connectionFile = resolveConnectionFile();
+        writeConnectionDiscoveryFile();
+    }
+
+    private static Path resolveConnectionFile() {
+        String prop = System.getProperty("kronicle.home");
+        if (prop != null && !prop.isBlank()) {
+            return Path.of(prop.trim()).toAbsolutePath().normalize().resolve("runtime-connection.json");
+        }
+        String env = System.getenv("KRONICLE_HOME");
+        if (env != null && !env.isBlank()) {
+            return Path.of(env.trim()).toAbsolutePath().normalize().resolve("runtime-connection.json");
+        }
+        return Path.of(System.getProperty("user.home", ".")).resolve(".kronicle").resolve("runtime-connection.json");
+    }
+
+    private void writeConnectionDiscoveryFile() {
+        try {
+            Files.createDirectories(connectionFile.getParent());
+            Map<String, Object> meta = new LinkedHashMap<>(connectionMetadata());
+            meta.put("pid", ProcessHandle.current().pid());
+            Path tmp = connectionFile.resolveSibling(connectionFile.getFileName() + ".tmp." + ProcessHandle.current().pid());
+            Files.writeString(tmp, mapper.writerWithDefaultPrettyPrinter().writeValueAsString(meta) + "\n", StandardCharsets.UTF_8);
+            Files.move(tmp, connectionFile, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
+        } catch (IOException ignored) {
+            // Non-fatal: HTTP API remains functional even if discovery file cannot be written.
+        }
     }
 
     public int port() {
@@ -163,6 +196,43 @@ public final class KronicleHttpApiServer implements AutoCloseable {
                         body.path("modelId").asText("")));
                 return;
             }
+            if ("GET".equals(method) && "/api/kronicle/search".equals(path)) {
+                Map<String, String> queryParams = parseQueryParams(exchange.getRequestURI().getRawQuery());
+                String q = queryParams.getOrDefault("q", "").trim();
+                int limit = 6;
+                try {
+                    if (queryParams.containsKey("limit")) limit = Integer.parseInt(queryParams.get("limit"));
+                } catch (NumberFormatException ignored) { }
+                sendJson(exchange, 200, brain.askPersonalBrain(q, limit));
+                return;
+            }
+            if ("POST".equals(method) && "/api/kronicle/clip".equals(path)) {
+                JsonNode body = readJsonBody(exchange);
+                var entry = brain.clipSource(
+                        body.path("title").asText(null),
+                        body.path("urlOrSource").asText(null),
+                        body.path("excerpt").asText(null),
+                        body.path("commentary").asText(null),
+                        readTags(body.get("tags")));
+                sendJson(exchange, 200, entry);
+                return;
+            }
+            if ("POST".equals(method) && "/api/kronicle/sync".equals(path)) {
+                JsonNode body = readJsonBody(exchange);
+                String vaultDir = body.path("vaultDir").asText("");
+                Map<String, Object> out = new LinkedHashMap<>();
+                if (!vaultDir.isBlank()) {
+                    out.put("vaultSync", ObsidianBrainBridge.importVaultMarkdown(
+                            brain, Path.of(vaultDir), body.path("maxItems").asInt(100)));
+                }
+                out.put("crawledSync", brain.syncCrawledMarkdown());
+                sendJson(exchange, 200, out);
+                return;
+            }
+            if ("GET".equals(method) && "/api/kronicle/models/status".equals(path)) {
+                sendJson(exchange, 200, readLocalModelsStatus());
+                return;
+            }
             sendJson(exchange, 404, Map.of("error", "Not found: " + method + " " + path));
         } catch (IllegalArgumentException e) {
             sendJson(exchange, 400, Map.of("error", e.getMessage()));
@@ -195,8 +265,75 @@ public final class KronicleHttpApiServer implements AutoCloseable {
         }
     }
 
+    private Map<String, Object> readLocalModelsStatus() throws IOException {
+        SpinProfileCatalog.SpinProfileSnapshot profile = SpinProfileCatalog.loadProfile(brain.workspaceRoot());
+        Path sharedCache = Path.of(System.getProperty("user.home", ".")).resolve(".cache").resolve("kompile").resolve("models").resolve("pipelines");
+        Path wsModels = brain.workspaceRoot().resolve("data").resolve("models");
+        Map<String, String> activeBySlot = new LinkedHashMap<>();
+        activeBySlot.put("speech", "openai/whisper-base");
+        activeBySlot.put("embeddingEnglish", profile.activeEmbeddingPreset());
+        activeBySlot.put("visionOcr", profile.activeVisionOcrModel());
+        Path selFile = brain.workspaceRoot().resolve("config").resolve("model-selections.json");
+        if (Files.isRegularFile(selFile)) {
+            JsonNode root = mapper.readTree(selFile.toFile());
+            JsonNode sels = root.has("selections") ? root.path("selections") : root;
+            if (sels.isObject()) {
+                sels.fields().forEachRemaining(e -> {
+                    if (e.getValue().isTextual() && !e.getValue().asText().isBlank()) {
+                        activeBySlot.put(e.getKey(), e.getValue().asText().trim());
+                    }
+                });
+            }
+        }
+        List<Map<String, Object>> slots = new ArrayList<>();
+        for (var entry : activeBySlot.entrySet()) {
+            String slot = entry.getKey();
+            String ref = entry.getValue();
+            String state;
+            if (ref == null || ref.isBlank() || "none".equalsIgnoreCase(ref)) {
+                state = "DISABLED";
+            } else if (ref.startsWith("active-") || "provider".equalsIgnoreCase(ref)) {
+                state = "PROVIDER_DELEGATED";
+            } else {
+                String sanitized = ref.replace("/", "_");
+                boolean onDisk = Files.exists(sharedCache.resolve(sanitized)) || Files.exists(wsModels.resolve(sanitized));
+                state = onDisk ? "READY" : "NOT_INSTALLED";
+            }
+            Map<String, Object> row = new LinkedHashMap<>();
+            row.put("slot", slot);
+            row.put("selected", ref);
+            row.put("state", state);
+            slots.add(row);
+        }
+        return Map.of("slots", slots, "installHint", "kronicle models install");
+    }
+
+    private static Map<String, String> parseQueryParams(String rawQuery) {
+        Map<String, String> out = new LinkedHashMap<>();
+        if (rawQuery == null || rawQuery.isBlank()) return out;
+        for (String pair : rawQuery.split("&")) {
+            int eq = pair.indexOf('=');
+            if (eq > 0) {
+                String k = URLDecoder.decode(pair.substring(0, eq), StandardCharsets.UTF_8);
+                String v = URLDecoder.decode(pair.substring(eq + 1), StandardCharsets.UTF_8);
+                out.put(k, v);
+            }
+        }
+        return out;
+    }
+
     @Override
     public void close() {
         server.stop(0);
+        try {
+            if (connectionFile != null && Files.isRegularFile(connectionFile)) {
+                JsonNode existing = mapper.readTree(connectionFile.toFile());
+                if (runtimeId.equals(existing.path("runtimeId").asText(""))) {
+                    Files.deleteIfExists(connectionFile);
+                }
+            }
+        } catch (IOException ignored) {
+            // Best-effort cleanup
+        }
     }
 }

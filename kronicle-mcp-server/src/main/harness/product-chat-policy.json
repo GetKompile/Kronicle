@@ -29,6 +29,7 @@
     "ask_graph_verify",
     "ask_graph_query",
     "ask_graph_explain",
+    "model_library",
     "model_runtime",
     "pipeline"
   ],
@@ -55,7 +56,11 @@
       { "path": "/api/kronicle/integrations", "methods": ["GET"] },
       { "path": "/api/kronicle/profile", "methods": ["GET"] },
       { "path": "/api/kronicle/profile/toggle", "methods": ["POST"] },
-      { "path": "/api/kronicle/models/select", "methods": ["POST"] }
+      { "path": "/api/kronicle/models/select", "methods": ["POST"] },
+      { "path": "/api/kronicle/models/status", "methods": ["GET"] },
+      { "path": "/api/kronicle/search", "methods": ["GET"] },
+      { "path": "/api/kronicle/clip", "methods": ["POST"] },
+      { "path": "/api/kronicle/sync", "methods": ["POST"] }
     ]
   },
   "ui": {

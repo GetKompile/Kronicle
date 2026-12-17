@@ -1,12 +1,15 @@
 import {
   BrainDashboard,
+  BrainSearchAnswer,
   KronicleBrainClient,
+  ModelsStatusSnapshot,
   NotebookSummary,
-  OpenThread,
-  SpinProfileSnapshot
+  OpenThread
 } from '../../../packages/brain-api/src/index';
 
 const client = new KronicleBrainClient();
+let lastSearch: BrainSearchAnswer | null = null;
+let lastQuery = '';
 
 function esc(value: string): string {
   return value
@@ -23,20 +26,20 @@ async function render(): Promise<void> {
   let dashboard: BrainDashboard | null = null;
   let notebooks: NotebookSummary[] = [];
   let threads: OpenThread[] = [];
-  let profile: SpinProfileSnapshot | null = null;
+  let modelsStatus: ModelsStatusSnapshot | null = null;
   let errorMsg = '';
 
   try {
-    const [d, nb, th, pr] = await Promise.all([
+    const [d, nb, th, ms] = await Promise.all([
       client.getDashboard(),
       client.listNotebooks(),
       client.listOpenThreads(),
-      client.getProfile()
+      client.getModelsStatus()
     ]);
     dashboard = d;
     notebooks = nb.notebooks;
     threads = th.openThreads;
-    profile = pr;
+    modelsStatus = ms;
   } catch (err) {
     errorMsg = err instanceof Error ? err.message : String(err);
   }
@@ -56,12 +59,35 @@ async function render(): Promise<void> {
       </div>
 
       <div class="panel-card">
-        <h2>Quick Capture</h2>
-        <input id="cap-title" placeholder="Optional title (leave blank to auto-title)" />
+        <h2>Search Personal Brain</h2>
+        <div class="btn-row">
+          <input id="search-input" value="${esc(lastQuery)}" placeholder="Search notes, voice transcripts, clips, and synced docs..." />
+          <button id="search-btn">Search</button>
+          <button id="sync-btn" class="secondary">Sync</button>
+        </div>
+        ${lastSearch ? `
+          <div style="margin-top:8px;">
+            <div><strong>${esc(lastSearch.status)}</strong> — ${esc(lastSearch.summary)}</div>
+            <ul class="entry-list">
+              ${(lastSearch.citations ?? []).map((c) => `
+                <li class="entry-item">
+                  <span class="pill">${esc(c.kind)}</span>
+                  <strong>${esc(c.title)}</strong> <small>(${esc(c.timestampLabel)} · ${esc(c.trustLevel)})</small><br />
+                  <span>${esc(c.excerpt)}</span>
+                </li>
+              `).join('')}
+            </ul>
+          </div>` : ''}
+      </div>
+
+      <div class="panel-card">
+        <h2>Quick Capture &amp; Web Clip</h2>
+        <input id="cap-title" placeholder="Optional title (or paste an http(s) URL to clip)" />
         <textarea id="cap-body" rows="3" placeholder="Write a note, thought, [[wikilink]], #tag, or - [ ] follow-up..."></textarea>
         <div class="btn-row">
           <button id="cap-note-btn">Save to Inbox</button>
           <button id="cap-daily-btn" class="secondary">Append to Daily Chronicle</button>
+          <button id="clip-url-btn" class="secondary">Clip URL</button>
           <button id="garden-btn" class="secondary">Garden Inbox</button>
         </div>
       </div>
@@ -97,19 +123,41 @@ async function render(): Promise<void> {
         </ul>
       </div>
 
-      ${profile ? `
+      ${modelsStatus ? `
       <div class="panel-card">
-        <h2>Flexible Model Slots</h2>
-        <div class="entry-item">
-          <strong>Speech:</strong> Whisper ·
-          <strong>Embeddings:</strong> ${esc(profile.activeEmbeddingPreset)} (English small/base/large + BGE-M3) ·
-          <strong>Vision/OCR:</strong> ${esc(profile.activeVisionOcrModel)}
-        </div>
+        <h2>Local Model Slots</h2>
+        <ul class="entry-list">
+          ${modelsStatus.slots.map((s) => `
+            <li class="entry-item">
+              <span class="pill">${esc(s.state)}</span>
+              <strong>${esc(s.slot)}:</strong> ${esc(s.selected)}
+            </li>
+          `).join('')}
+        </ul>
+        <small>Install or swap anytime with <code>${esc(modelsStatus.installHint)}</code></small>
       </div>` : ''}
     </div>
   `;
 
   document.getElementById('refresh-btn')?.addEventListener('click', () => { void render(); });
+  document.getElementById('search-btn')?.addEventListener('click', async () => {
+    const q = (document.getElementById('search-input') as HTMLInputElement | null)?.value?.trim() ?? '';
+    if (!q) return;
+    lastQuery = q;
+    lastSearch = await client.searchBrain(q, 8);
+    await render();
+  });
+  document.getElementById('sync-btn')?.addEventListener('click', async () => {
+    await client.syncBrain();
+    await render();
+  });
+  document.getElementById('clip-url-btn')?.addEventListener('click', async () => {
+    const url = (document.getElementById('cap-title') as HTMLInputElement | null)?.value?.trim() ?? '';
+    const comment = (document.getElementById('cap-body') as HTMLTextAreaElement | null)?.value?.trim() ?? '';
+    if (!url.startsWith('http://') && !url.startsWith('https://')) return;
+    await client.clipUrl(url, comment || undefined);
+    await render();
+  });
   document.getElementById('cap-note-btn')?.addEventListener('click', async () => {
     const title = (document.getElementById('cap-title') as HTMLInputElement | null)?.value ?? '';
     const content = (document.getElementById('cap-body') as HTMLTextAreaElement | null)?.value ?? '';

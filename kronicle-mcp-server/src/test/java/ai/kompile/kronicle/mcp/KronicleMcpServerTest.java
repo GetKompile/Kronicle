@@ -26,8 +26,18 @@ class KronicleMcpServerTest {
         assertEquals(6, registry.listResources().size());
         assertEquals(5, registry.listPrompts().size());
 
+        String prevHome = System.getProperty("kronicle.home");
+        Path fakeKronicleHome = tmp.resolve("kronicle-home");
+        System.setProperty("kronicle.home", fakeKronicleHome.toString());
         try (KronicleHttpApiServer api = new KronicleHttpApiServer(brain, registry.mapper(), "kronicle-test", 0)) {
             apiRef[0] = api;
+
+            // Runtime discovery file written for Obsidian plugin auto-discovery
+            Path connFile = fakeKronicleHome.resolve("runtime-connection.json");
+            assertTrue(java.nio.file.Files.isRegularFile(connFile));
+            JsonNode connMeta = registry.mapper().readTree(connFile.toFile());
+            assertEquals(api.baseUrl(), connMeta.path("apiBaseUrl").asText());
+            assertEquals("kronicle-test", connMeta.path("runtimeId").asText());
 
             // Verify MCP initialize + tools/list + tools/call
             JsonNode initReq = registry.mapper().valueToTree(Map.of(
@@ -53,6 +63,23 @@ class KronicleMcpServerTest {
             assertEquals(3, dash.path("totalEntries").asInt());
             assertTrue(dash.path("fts5Enabled").asBoolean());
 
+            // Verify /api/kronicle/search and /api/kronicle/models/status
+            HttpResponse<String> searchResp = client.send(
+                    HttpRequest.newBuilder(URI.create(api.baseUrl() + "/api/kronicle/search?q=spaced+repetition"))
+                            .header("X-Kronicle-Runtime-Id", "kronicle-test")
+                            .GET().build(),
+                    HttpResponse.BodyHandlers.ofString());
+            assertEquals(200, searchResp.statusCode());
+            assertTrue(registry.mapper().readTree(searchResp.body()).has("citations"));
+
+            HttpResponse<String> modelsResp = client.send(
+                    HttpRequest.newBuilder(URI.create(api.baseUrl() + "/api/kronicle/models/status"))
+                            .header("X-Kronicle-Runtime-Id", "kronicle-test")
+                            .GET().build(),
+                    HttpResponse.BodyHandlers.ofString());
+            assertEquals(200, modelsResp.statusCode());
+            assertTrue(registry.mapper().readTree(modelsResp.body()).path("slots").isArray());
+
             // Verify supersede_entry via HTTP API
             String oldId = brain.listEntries(null, null, null).get(0).id();
             HttpResponse<String> supResp = client.send(
@@ -75,6 +102,11 @@ class KronicleMcpServerTest {
                             .GET().build(),
                     HttpResponse.BodyHandlers.ofString());
             assertEquals(409, badResp.statusCode());
+        } finally {
+            assertFalse(java.nio.file.Files.exists(fakeKronicleHome.resolve("runtime-connection.json")),
+                    "Connection discovery file should be removed cleanly on shutdown");
+            if (prevHome == null) System.clearProperty("kronicle.home");
+            else System.setProperty("kronicle.home", prevHome);
         }
     }
 }

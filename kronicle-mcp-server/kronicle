@@ -172,6 +172,18 @@ PY
     fi
 }
 
+ensure_knowledge_project() {
+    local kompile_home="$1"
+    if [ ! -f "$KRONICLE_WORKSPACE/kompile.project.json" ] && [ -x "$kompile_home/bin/kompile" ]; then
+        "$kompile_home/bin/kompile" project init \
+            --root "$KRONICLE_WORKSPACE" \
+            --name "Kronicle Personal Brain" \
+            --description "Local-first personal brain workspace" \
+            --backend local \
+            --no-auto-detect >/dev/null 2>&1 || true
+    fi
+}
+
 run_doctor() {
     local version kompile_home server_exec tpl java_bin
     version="$(resolve_version)"
@@ -401,6 +413,12 @@ Usage: kronicle <command> [OPTIONS]
 Commands:
   chat [ARGS...]          Start interactive Kronicle terminal chat
   web [ARGS...]           Start Kronicle browser chat + Personal Brain panels
+  capture "<note>"        Quick-capture a Markdown note into your inbox
+  daily "<bullet>"        Append a timestamped bullet to today's Daily Chronicle
+  clip <url> [note]       Fetch & clip a public web URL into your Personal Brain
+  search "<query>"        Search your unified Personal Brain (notes + synced sources)
+  sync [vault] [--watch]  Upsert local Obsidian/Markdown vault & unify crawled docs
+  integrations [ARGS...]  Manage Obsidian, Notion, Google, Email, Slack, Discord logins
   server [ARGS...]        Run standalone Kronicle MCP server (stdio or localhost HTTP)
   setup <client>          Wire Kronicle MCP into claude-code, codex, cursor, or all
   exec "<prompt>"         Run a single non-interactive personal-brain prompt
@@ -431,31 +449,49 @@ case "$CMD" in
     setup)
         run_setup "$@"
         ;;
+    capture|daily|clip|search|sync)
+        provision_workspace
+        exec "$(resolve_server_exec)" --workspace "$KRONICLE_WORKSPACE" --cli "$CMD" "$@"
+        ;;
+    integrations)
+        provision_workspace
+        KOMPILE_HOME="$(resolve_kompile_home)" || { echo "error: Kompile runtime not found" >&2; exit 1; }
+        cd "$KRONICLE_WORKSPACE"
+        exec "$KOMPILE_HOME/bin/kompile" auth source "$@"
+        ;;
     server)
-        exec "$(resolve_server_exec)" "$@"
+        provision_workspace
+        exec "$(resolve_server_exec)" --workspace "$KRONICLE_WORKSPACE" "$@"
         ;;
     chat)
         provision_workspace
         KOMPILE_HOME="$(resolve_kompile_home)" || { echo "error: Kompile runtime not found" >&2; exit 1; }
+        ensure_knowledge_project "$KOMPILE_HOME"
         cd "$KRONICLE_WORKSPACE"
-        exec "$KOMPILE_HOME/bin/kompile" chat --role "$PRODUCT_ROLE" "$@"
+        exec "$KOMPILE_HOME/bin/kompile" chat --working-dir "$KRONICLE_WORKSPACE" --role "$PRODUCT_ROLE" "$@"
         ;;
     web)
         provision_workspace
         KOMPILE_HOME="$(resolve_kompile_home)" || { echo "error: Kompile runtime not found" >&2; exit 1; }
+        ensure_knowledge_project "$KOMPILE_HOME"
         cd "$KRONICLE_WORKSPACE"
         export KOMPILE_CHAT_PRODUCT_PROFILE="$KRONICLE_WORKSPACE/product-chat-policy.json"
-        exec "$KOMPILE_HOME/bin/kompile" chat --web --role "$PRODUCT_ROLE" "$@"
+        export KOMPILE_MCP_TRUSTED_WORKSPACE="$KRONICLE_WORKSPACE"
+        exec "$KOMPILE_HOME/bin/kompile" chat --web --single-chat \
+            --working-dir "$KRONICLE_WORKSPACE" \
+            --product-profile "$KRONICLE_WORKSPACE/product-chat-policy.json" "$@"
         ;;
     exec)
         provision_workspace
         KOMPILE_HOME="$(resolve_kompile_home)" || { echo "error: Kompile runtime not found" >&2; exit 1; }
+        ensure_knowledge_project "$KOMPILE_HOME"
         cd "$KRONICLE_WORKSPACE"
-        exec "$KOMPILE_HOME/bin/kompile" chat --role "$PRODUCT_ROLE" --prompt "$@"
+        exec "$KOMPILE_HOME/bin/kompile" chat --working-dir "$KRONICLE_WORKSPACE" --role "$PRODUCT_ROLE" --prompt "$@"
         ;;
     crawl)
         provision_workspace
         KOMPILE_HOME="$(resolve_kompile_home)" || { echo "error: Kompile runtime not found" >&2; exit 1; }
+        ensure_knowledge_project "$KOMPILE_HOME"
         cd "$KRONICLE_WORKSPACE"
         exec "$KOMPILE_HOME/bin/kompile" crawl "$KRONICLE_WORKSPACE/data/input_documents/kronicle" "$@"
         ;;
