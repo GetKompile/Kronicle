@@ -1,42 +1,58 @@
 {
-  "schemaVersion": "kronicle.model-presets.v1",
+  "schemaVersion": "kompile.model-presets.v1",
   "slots": {
     "speech": {
-      "default": "whisper",
+      "default": "openai/whisper-base",
+      "options": ["openai/whisper-tiny", "openai/whisper-base", "openai/whisper-small", "openai/whisper-medium"],
+      "role": "speech",
       "runtime": "kompile-loader-audio / dictation",
+      "bootstrapByDefault": true,
       "flexible": true,
-      "notes": "De facto speech-to-text standard for voice memos, meetings, and audio/video files."
+      "notes": "De facto speech-to-text standard for voice memos, meetings, and audio/video files. Dimensions and footprint are resolved dynamically from model metadata."
     },
     "embeddingEnglish": {
-      "default": "bge-base-en-v1.5",
-      "options": ["bge-small-en-v1.5", "bge-base-en-v1.5", "bge-large-en-v1.5"],
+      "default": "BAAI/bge-base-en-v1.5",
+      "options": ["BAAI/bge-small-en-v1.5", "BAAI/bge-base-en-v1.5", "BAAI/bge-large-en-v1.5"],
+      "role": "embedding",
       "runtime": "local-runtime",
+      "bootstrapByDefault": true,
       "flexible": true,
-      "notes": "Includes both small/fast and larger English BGE variants (keep optimizerFp16=false)."
+      "notes": "Includes both small/fast and larger English BGE variants (keep optimizerFp16=false). Architecture metadata is read dynamically from config.json."
     },
     "embeddingMultilingual": {
-      "default": "bge-m3",
-      "options": ["bge-m3"],
+      "default": "BAAI/bge-m3",
+      "options": ["BAAI/bge-m3", "intfloat/multilingual-e5-small", "none"],
+      "role": "embedding",
       "runtime": "local-runtime",
+      "bootstrapByDefault": false,
       "flexible": true,
-      "notes": "1024-dim, 8K-context multilingual encoder for 100+ languages and long notes."
+      "notes": "Optional multilingual encoder for multi-language vaults and long notes; opt in via 'kronicle models install --slot embeddingMultilingual'."
     },
     "reranker": {
-      "default": "ms-marco-MiniLM-L-6-v2",
-      "options": ["ms-marco-MiniLM-L-6-v2", "ms-marco-MiniLM-L-12-v2", "none"],
+      "default": "cross-encoder/ms-marco-MiniLM-L-6-v2",
+      "options": ["cross-encoder/ms-marco-MiniLM-L-6-v2", "cross-encoder/ms-marco-MiniLM-L-12-v2", "none"],
+      "role": "reranker",
       "runtime": "local-runtime",
-      "flexible": true
+      "bootstrapByDefault": false,
+      "flexible": true,
+      "notes": "Optional cross-encoder reranker; install on demand via 'kronicle models install --slot reranker'."
     },
     "visionOcr": {
       "default": "active-multimodal-chat",
-      "options": ["active-multimodal-chat", "smoldocling-256m", "florence-2-base", "florence-2-large", "smolvlm-instruct"],
-      "runtime": "pipeline-serving or active multimodal provider",
+      "options": ["active-multimodal-chat", "ds4sd/SmolDocling-256M-preview", "microsoft/Florence-2-base", "microsoft/Florence-2-large"],
+      "role": "vision-ocr",
+      "runtime": "provider",
+      "bootstrapByDefault": false,
       "flexible": true,
-      "notes": "Swappable Vision/OCR slot — never locked to a single model."
+      "notes": "Swappable Vision/OCR slot — never locked to a single model. Select any HuggingFace VLM or active multimodal provider."
     },
     "chatLlm": {
       "default": "active-provider-or-kompile-local",
-      "flexible": true
+      "role": "llm",
+      "runtime": "provider",
+      "bootstrapByDefault": false,
+      "flexible": true,
+      "notes": "Uses your active chat provider or any local GGUF/SameDiff model via kompile local-models."
     }
   }
 }

@@ -165,7 +165,9 @@ PY
             [ -f "$f" ] || continue
             local base
             base="$(basename "$f")"
-            [ ! -f "$KRONICLE_WORKSPACE/config/$base" ] && cp "$f" "$KRONICLE_WORKSPACE/config/$base"
+            if [ ! -f "$KRONICLE_WORKSPACE/config/$base" ]; then
+                cp "$f" "$KRONICLE_WORKSPACE/config/$base"
+            fi
         done
     fi
 }
@@ -200,9 +202,65 @@ run_doctor() {
 
     if kompile_home="$(resolve_kompile_home)"; then
         echo "  [OK]   kompile runtime: $kompile_home"
+        provision_workspace
+        if "$kompile_home/bin/kompile" local-models presets --workspace "$KRONICLE_WORKSPACE" >/dev/null 2>&1; then
+            echo ""
+            "$kompile_home/bin/kompile" local-models presets --workspace "$KRONICLE_WORKSPACE" || true
+        fi
     else
         echo "  [WARN] kompile runtime not found (install Kompile or bundle runtime/kompile)"
     fi
+}
+
+run_models() {
+    provision_workspace
+    local sub="${1:-status}"
+    if [ "$#" -gt 0 ]; then
+        shift
+    fi
+    if [ "$sub" = "-h" ] || [ "$sub" = "--help" ] || [ "$sub" = "help" ]; then
+        cat <<'MODELS_USAGE'
+Usage: kronicle models [status|install|select] [OPTIONS]
+
+Delegates to Kompile's unified local model bootstrap (shared cache by default so
+models are never duplicated across spins; pass --scope workspace for isolation).
+
+Subcommands:
+  status [--json]                          Show local-runtime & per-slot readiness
+  install [--slot NAME] [--all] [--dry-run] [--scope shared|workspace] [--no-convert]
+                                           Download & prepare declared local models
+  select <slot> <owner/model|active-provider|none>
+                                           Swap any flexible slot (persists in model-selections.json)
+MODELS_USAGE
+        return 0
+    fi
+    local kompile_home
+    if ! kompile_home="$(resolve_kompile_home)"; then
+        if [ "$sub" = "status" ]; then
+            local cfg="${KRONICLE_WORKSPACE}/config/model-presets.json"
+            [ ! -f "$cfg" ] && cfg="${DIST_HOME}/share/kronicle/config/model-presets.json"
+            [ ! -f "$cfg" ] && cfg="${DIST_HOME}/src/main/config/model-presets.json"
+            cat "$cfg"
+            return 0
+        fi
+        echo "error: Kompile runtime not found (required for 'kronicle models $sub')" >&2
+        return 1
+    fi
+    case "$sub" in
+        status|presets|slots)
+            exec "$kompile_home/bin/kompile" local-models presets --workspace "$KRONICLE_WORKSPACE" "$@"
+            ;;
+        install|bootstrap)
+            exec "$kompile_home/bin/kompile" local-models bootstrap --workspace "$KRONICLE_WORKSPACE" "$@"
+            ;;
+        select)
+            exec "$kompile_home/bin/kompile" local-models select "$@" --workspace "$KRONICLE_WORKSPACE"
+            ;;
+        *)
+            echo "error: unknown models subcommand '$sub' (expected: status, install, select)" >&2
+            return 2
+            ;;
+    esac
 }
 
 run_setup() {
@@ -348,7 +406,7 @@ Commands:
   exec "<prompt>"         Run a single non-interactive personal-brain prompt
   crawl [ARGS...]         Crawl data/input_documents/kronicle/ into your local graph
   profile                 Print Kronicle's curated component profile
-  models                  Print Kronicle's flexible model slots (Whisper, BGE English + M3, Vision/OCR)
+  models [subcmd]         Inspect, swap, or install local models (status | install | select)
   doctor                  Check runtime, MCP server, and harness assets
   version                 Print Kronicle version
   help                    Show this help message
@@ -407,9 +465,7 @@ case "$CMD" in
         cat "$cfg"
         ;;
     models)
-        cfg="${DIST_HOME}/share/kronicle/config/model-presets.json"
-        [ ! -f "$cfg" ] && cfg="${DIST_HOME}/src/main/config/model-presets.json"
-        cat "$cfg"
+        run_models "$@"
         ;;
     *)
         echo "error: unknown command '$CMD'" >&2

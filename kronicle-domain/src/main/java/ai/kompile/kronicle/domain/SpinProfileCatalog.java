@@ -46,12 +46,12 @@ public final class SpinProfileCatalog {
 
     public record ModelPreset(
             String id,
-            String slot, // speech | embedding-english | embedding-multilingual | reranker | vision-ocr | chat-llm
+            String slot, // speech | embeddingEnglish | embeddingMultilingual | reranker | visionOcr | chatLlm
             String modelId,
             String runtime,
             boolean enabledByDefault,
             boolean flexibleSlot,
-            int dimensions,
+            Integer dimensions,
             String footprint,
             String notes
     ) {}
@@ -167,57 +167,93 @@ public final class SpinProfileCatalog {
     }
 
     public static List<ModelPreset> listModelPresets() {
+        return listModelPresets(null);
+    }
+
+    /**
+     * Load Kronicle's declarative model slots from {@code <workspace>/config/model-presets.json}
+     * (falling back to lightweight slot pointers if the workspace has not been provisioned yet).
+     * Architecture dimensions and disk/RAM footprints are NEVER hardcoded here; they are resolved
+     * dynamically from actual model metadata by upstream {@code kompile local-models}.
+     */
+    @SuppressWarnings("unchecked")
+    public static List<ModelPreset> listModelPresets(Path workspaceRoot) {
+        if (workspaceRoot != null) {
+            Path presetFile = workspaceRoot.toAbsolutePath().normalize()
+                    .resolve("config").resolve("model-presets.json");
+            if (Files.isRegularFile(presetFile)) {
+                try {
+                    Map<String, Object> doc = MAPPER.readValue(presetFile.toFile(), Map.class);
+                    Object rawSlots = doc.get("slots");
+                    if (rawSlots instanceof Map<?, ?> slotsMap) {
+                        List<ModelPreset> fromConfig = new ArrayList<>();
+                        for (Map.Entry<?, ?> entry : slotsMap.entrySet()) {
+                            String slot = String.valueOf(entry.getKey());
+                            if (!(entry.getValue() instanceof Map<?, ?> slotObj)) continue;
+                            String def = slotObj.get("default") == null ? "" : String.valueOf(slotObj.get("default"));
+                            String runtime = slotObj.get("runtime") == null ? "local-runtime" : String.valueOf(slotObj.get("runtime"));
+                            boolean bootstrapByDefault = Boolean.TRUE.equals(slotObj.get("bootstrapByDefault"));
+                            boolean flexible = !Boolean.FALSE.equals(slotObj.get("flexible"));
+                            String notes = slotObj.get("notes") == null ? "" : String.valueOf(slotObj.get("notes"));
+                            fromConfig.add(new ModelPreset(
+                                    slot + ":" + def, slot, def, runtime,
+                                    bootstrapByDefault, flexible, null, "dynamic (from model metadata)", notes));
+                            if (slotObj.get("options") instanceof List<?> opts) {
+                                for (Object optObj : opts) {
+                                    String opt = optObj == null ? "" : String.valueOf(optObj).trim();
+                                    if (opt.isEmpty() || opt.equals(def)) continue;
+                                    fromConfig.add(new ModelPreset(
+                                            slot + ":" + opt, slot, opt, runtime,
+                                            false, flexible, null, "dynamic (from model metadata)", notes));
+                                }
+                            }
+                        }
+                        if (!fromConfig.isEmpty()) {
+                            return List.copyOf(fromConfig);
+                        }
+                    }
+                } catch (IOException ignored) {
+                    // Fall back to minimal slot pointers below if config file is unreadable.
+                }
+            }
+        }
         return List.of(
-                // Speech / Audio — Whisper is the de facto standard
-                new ModelPreset("speech-whisper-default", "speech", "whisper", "kompile-loader-audio / dictation", true, true, 0,
-                        "Configurable (tiny/base/small/medium)",
-                        "Default speech-to-text standard for voice memos, lectures, meetings, and audio/video files with timestamps."),
-
-                // BGE Embeddings — both small/standard English AND larger/multilingual variants
-                new ModelPreset("embedding-bge-small-en", "embedding-english", "bge-small-en-v1.5", "local-runtime (SameDiff)", false, true, 384,
-                        "~150 MB disk / ~512 MB RAM",
-                        "Compact, fast English embedding model for lightweight laptops and rapid note indexing (optimizerFp16=false)."),
-                new ModelPreset("embedding-bge-base-en", "embedding-english", "bge-base-en-v1.5", "local-runtime (SameDiff)", true, true, 768,
-                        "~450 MB disk / ~1 GB RAM",
-                        "Balanced default English dense encoder for personal vaults, transcripts, and hybrid recall (optimizerFp16=false)."),
-                new ModelPreset("embedding-bge-large-en", "embedding-english", "bge-large-en-v1.5", "local-runtime (SameDiff)", false, true, 1024,
-                        "~1.3 GB disk / ~2 GB RAM",
-                        "Higher-precision large English embedding model for dense research archives (optimizerFp16=false)."),
-                new ModelPreset("embedding-bge-m3-multilingual", "embedding-multilingual", "bge-m3", "local-runtime (SameDiff)", true, true, 1024,
-                        "~2.3 GB disk / ~4 GB RAM",
-                        "Multilingual 8K-context encoder supporting 100+ languages and long notes/articles (optimizerFp16=false)."),
-
-                // Optional Cross-Encoder Reranker
-                new ModelPreset("reranker-minilm-l6", "reranker", "ms-marco-MiniLM-L-6-v2", "local-runtime (SameDiff)", true, true, 0,
-                        "~100 MB disk / ~512 MB RAM",
-                        "Fast cross-encoder reranker over BM25 + dense candidates to surface exact snippets and voice segments."),
-                new ModelPreset("reranker-minilm-l12", "reranker", "ms-marco-MiniLM-L-12-v2", "local-runtime (SameDiff)", false, true, 0,
-                        "~150 MB disk / ~768 MB RAM",
-                        "Higher-accuracy reranker alternative when searching large multi-year archives."),
-
-                // Flexible Vision / OCR slot (never hard-pinned to a single model)
-                new ModelPreset("vision-ocr-smoldocling", "vision-ocr", "smoldocling-256m", "pipeline-serving (local-runtime)", false, true, 0,
-                        "Compact 256M document VLM",
-                        "Lightweight local document OCR & layout option for scanned PDFs, book pages, and receipts."),
-                new ModelPreset("vision-ocr-florence2-base", "vision-ocr", "florence-2-base", "pipeline-serving (local-runtime)", false, true, 0,
-                        "~1.1 GB disk / ~4 GB RAM",
-                        "General-purpose local vision/OCR option for screenshots, diagrams, and whiteboard photos."),
-                new ModelPreset("vision-ocr-florence2-large", "vision-ocr", "florence-2-large", "pipeline-serving (local-runtime)", false, true, 0,
-                        "~3.1 GB disk / ~8 GB RAM",
-                        "Higher-accuracy local vision/OCR option when hardware allows."),
-                new ModelPreset("vision-ocr-multimodal-chat", "vision-ocr", "active-multimodal-chat", "Active cloud or local multimodal provider", true, true, 0,
-                        "Zero local VLM download",
-                        "Flexible default: uses your active multimodal model or swaps cleanly to any local VLM via vlm_model_definition."),
-
-                // Synthesis / Chat LLM
-                new ModelPreset("chat-llm-flexible", "chat-llm", "active-provider-or-kompile-local", "Existing AI account or kompile-local GGUF/SDZ", true, true, 0,
-                        "Flexible (cloud or local)",
-                        "Bring Claude, ChatGPT, Gemini, Copilot, OpenRouter — or run fully offline with kompile-local.")
+                new ModelPreset("speech:openai/whisper-base", "speech", "openai/whisper-base",
+                        "kompile-loader-audio / dictation", true, true, null, "dynamic (from model metadata)",
+                        "Default speech-to-text slot; install with 'kronicle models install --slot speech'."),
+                new ModelPreset("embeddingEnglish:BAAI/bge-small-en-v1.5", "embeddingEnglish", "BAAI/bge-small-en-v1.5",
+                        "local-runtime", false, true, null, "dynamic (from model metadata)",
+                        "Compact English embedding option (optimizerFp16=false)."),
+                new ModelPreset("embeddingEnglish:BAAI/bge-base-en-v1.5", "embeddingEnglish", "BAAI/bge-base-en-v1.5",
+                        "local-runtime", true, true, null, "dynamic (from model metadata)",
+                        "Balanced default English embedding option (optimizerFp16=false)."),
+                new ModelPreset("embeddingEnglish:BAAI/bge-large-en-v1.5", "embeddingEnglish", "BAAI/bge-large-en-v1.5",
+                        "local-runtime", false, true, null, "dynamic (from model metadata)",
+                        "Larger English embedding option (optimizerFp16=false)."),
+                new ModelPreset("embeddingMultilingual:BAAI/bge-m3", "embeddingMultilingual", "BAAI/bge-m3",
+                        "local-runtime", false, true, null, "dynamic (from model metadata)",
+                        "Optional multilingual embedding option (optimizerFp16=false)."),
+                new ModelPreset("reranker:cross-encoder/ms-marco-MiniLM-L-6-v2", "reranker", "cross-encoder/ms-marco-MiniLM-L-6-v2",
+                        "local-runtime", false, true, null, "dynamic (from model metadata)",
+                        "Optional cross-encoder reranker."),
+                new ModelPreset("visionOcr:active-multimodal-chat", "visionOcr", "active-multimodal-chat",
+                        "provider", false, true, null, "provider-delegated",
+                        "Swappable Vision/OCR slot — uses active multimodal provider or any HuggingFace VLM."),
+                new ModelPreset("visionOcr:ds4sd/SmolDocling-256M-preview", "visionOcr", "ds4sd/SmolDocling-256M-preview",
+                        "local-runtime", false, true, null, "dynamic (from model metadata)",
+                        "Compact local document VLM option."),
+                new ModelPreset("visionOcr:microsoft/Florence-2-base", "visionOcr", "microsoft/Florence-2-base",
+                        "local-runtime", false, true, null, "dynamic (from model metadata)",
+                        "General-purpose local vision/OCR option."),
+                new ModelPreset("chatLlm:active-provider-or-kompile-local", "chatLlm", "active-provider-or-kompile-local",
+                        "provider", false, true, null, "provider-delegated",
+                        "Uses active cloud provider or any local model via kompile local-models.")
         );
     }
 
     public static SpinProfileSnapshot loadProfile(Path workspaceRoot) throws IOException {
         Map<String, Object> overrides = readOverrides(workspaceRoot);
+        Map<String, String> selections = readModelSelections(workspaceRoot);
         @SuppressWarnings("unchecked")
         Map<String, Boolean> toggleOverrides = overrides.get("toggles") instanceof Map<?, ?> m
                 ? castBooleanMap(m)
@@ -229,8 +265,10 @@ public final class SpinProfileCatalog {
             merged.add(new ComponentToggle(base.id(), base.category(), base.displayName(), base.module(), enabled, base.reason()));
         }
 
-        String activeVision = String.valueOf(overrides.getOrDefault("activeVisionOcrModel", "active-multimodal-chat"));
-        String activeEmbedding = String.valueOf(overrides.getOrDefault("activeEmbeddingPreset", "embedding-bge-base-en"));
+        String activeVision = selections.getOrDefault("visionOcr",
+                String.valueOf(overrides.getOrDefault("activeVisionOcrModel", "active-multimodal-chat")));
+        String activeEmbedding = selections.getOrDefault("embeddingEnglish",
+                String.valueOf(overrides.getOrDefault("activeEmbeddingPreset", "BAAI/bge-base-en-v1.5")));
 
         return new SpinProfileSnapshot(
                 "kronicle.spin-profile.v1",
@@ -241,7 +279,7 @@ public final class SpinProfileCatalog {
                 activeEmbedding,
                 List.copyOf(merged),
                 listCapturePresets(),
-                listModelPresets()
+                listModelPresets(workspaceRoot)
         );
     }
 
@@ -270,16 +308,53 @@ public final class SpinProfileCatalog {
             throw new IllegalArgumentException("slot and modelId are required");
         }
         String normSlot = slot.trim().toLowerCase(Locale.ROOT);
-        Map<String, Object> overrides = new LinkedHashMap<>(readOverrides(workspaceRoot));
-        switch (normSlot) {
-            case "vision-ocr", "vision", "ocr" -> overrides.put("activeVisionOcrModel", modelIdOrPresetId.trim());
-            case "embedding", "embeddings", "embedding-english", "embedding-multilingual" ->
-                    overrides.put("activeEmbeddingPreset", modelIdOrPresetId.trim());
-            default -> throw new IllegalArgumentException("Unsupported swappable slot: " + slot
-                    + " (expected vision-ocr or embedding)");
-        }
-        writeOverrides(workspaceRoot, overrides);
+        String canonicalSlot = switch (normSlot) {
+            case "vision-ocr", "visionocr", "vision", "ocr" -> "visionOcr";
+            case "embedding", "embeddings", "embedding-english", "embeddingenglish" -> "embeddingEnglish";
+            case "embedding-multilingual", "embeddingmultilingual" -> "embeddingMultilingual";
+            case "speech", "audio", "stt" -> "speech";
+            case "reranker" -> "reranker";
+            case "chat-llm", "chatllm", "llm" -> "chatLlm";
+            default -> slot.trim();
+        };
+        Map<String, String> selections = new LinkedHashMap<>(readModelSelections(workspaceRoot));
+        selections.put(canonicalSlot, modelIdOrPresetId.trim());
+        writeModelSelections(workspaceRoot, selections);
         return loadProfile(workspaceRoot);
+    }
+
+    private static Path modelSelectionsPath(Path workspaceRoot) {
+        return workspaceRoot.toAbsolutePath().normalize().resolve("config").resolve("model-selections.json");
+    }
+
+    @SuppressWarnings("unchecked")
+    private static Map<String, String> readModelSelections(Path workspaceRoot) throws IOException {
+        Path file = modelSelectionsPath(workspaceRoot);
+        if (!Files.isRegularFile(file)) {
+            return Map.of();
+        }
+        Map<String, Object> raw = MAPPER.readValue(file.toFile(), Map.class);
+        Object nested = raw.get("selections");
+        Map<?, ?> source = nested instanceof Map<?, ?> m ? m : raw;
+        Map<String, String> out = new LinkedHashMap<>();
+        for (Map.Entry<?, ?> e : source.entrySet()) {
+            if (e.getKey() != null && e.getValue() instanceof String s && !s.isBlank()) {
+                out.put(String.valueOf(e.getKey()), s.trim());
+            }
+        }
+        return out;
+    }
+
+    private static void writeModelSelections(Path workspaceRoot, Map<String, String> selections) throws IOException {
+        Path file = modelSelectionsPath(workspaceRoot);
+        Files.createDirectories(file.getParent());
+        Map<String, Object> root = new LinkedHashMap<>();
+        root.put("schemaVersion", "kompile.model-selections.v1");
+        root.put("updatedAt", java.time.Instant.now().toString());
+        root.put("selections", selections);
+        Path tmp = file.resolveSibling(file.getFileName() + ".tmp");
+        Files.writeString(tmp, MAPPER.writeValueAsString(root) + "\n", StandardCharsets.UTF_8);
+        Files.move(tmp, file, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
     }
 
     private static Path overridesPath(Path workspaceRoot) {
